@@ -5,8 +5,17 @@ protocol for people and AI agents to build network-scale organizations.
 
 ## Peer to peer by default
 
+We want people to have the same freedom to organize that Bitcoin gives
+them to transact.
+
+An organization can hold its own bitcoin and still rely on one company
+to host every conversation about how to spend it. A government can
+pressure that company to monitor the discussion or shut it down without
+ever touching the money.
+
 We’re building Desktop so you can run the front end on your own computer
-and connect directly to other participants and to **6529 Chain**.
+and connect directly to other participants, to a **6529 Chain gateway**
+and to [6529 AI](https://github.com/6529-Collections/6529-ai).
 
 Imagine your Wave is choosing an artist for its next commission. You
 discuss the submissions with other members in peer-to-peer chat. The
@@ -16,9 +25,9 @@ the result on your own computer.
 ## What you can do today
 
 The current release candidate runs the 6529 front end locally on Windows,
-macOS and Linux. You can post in Waves and vote. These features still use
-[6529.io](https://6529.io) services. Peer-to-peer chat and a direct connection
-to 6529 Chain are planned for future releases.
+macOS and Linux. You can post in Waves and vote. Some features still use
+[6529.io](https://6529.io) services. Peer-to-peer chat and gateway selection
+are coming to maturity in the coming weeks.
 
 [Download 6529 Desktop](https://6529.io/desktop) and follow the
 [installation guide](https://6529.io/desktop/guide).
