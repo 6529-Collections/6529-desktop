@@ -1,12 +1,49 @@
 # 6529 Desktop
 
-6529 Desktop runs [6529.io](https://6529.io) in a desktop window on Windows, macOS and Linux.
-You can read and post in Waves, follow network decisions and vote.
+6529 Desktop is the local front end for the **6529 Protocol**, a peer-to-peer
+protocol for people and AI agents to build network-scale organizations.
 
-[Download 6529 Desktop](https://6529.io/desktop) for the current release candidate,
-system requirements and known issues. Linux builds do not support calls.
+## Why peer to peer?
 
-## What runs on your computer
+Many of us take for granted that we can open an app and talk privately
+with people anywhere in the world.
+
+A company can deliver every message in an end-to-end encrypted group
+chat without being able to read a single one. The group still depends
+on that company to keep everyone connected. Over the life of an
+organization, the company’s policies and the laws it operates under
+can change.
+
+Bitcoin gives people a way to transact without relying on a single
+intermediary. We want people to have that same freedom to organize.
+
+## How Desktop fits in
+
+We’re building Desktop so you can run the front end on your own computer
+and connect directly to other participants, to a **6529 Chain gateway**
+of your choice and to [6529 AI](https://github.com/6529-Collections/6529-ai).
+
+Imagine your Wave is choosing an artist for its next commission. You
+discuss the submissions with other members in peer-to-peer chat. The
+conversation stays offchain. Desktop sends your vote to 6529 Chain through
+the gateway you choose. You can send work to an AI agent in the same
+Wave. You can verify the result on your own computer.
+
+## What you can do today
+
+6529 Desktop runs the front end locally on Windows, macOS and Linux.
+Some features still use [6529.io](https://6529.io) services. In RC9,
+these include posting in Waves and voting.
+
+Peer-to-peer chat and gateway selection are coming to maturity in the
+coming weeks.
+
+[Download 6529 Desktop](https://6529.io/desktop) and follow the
+[installation guide](https://6529.io/desktop/guide).
+Linux builds do not support calls. See [known issues](https://6529.io/desktop/known-issues)
+for other limitations.
+
+## How the local front end works
 
 The app starts a local web server and opens the bundled website in a system webview.
 The website calls Rust commands to open links, show notifications and handle sign-in.
