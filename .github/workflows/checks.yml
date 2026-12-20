@@ -57,6 +57,7 @@ jobs:
           bash packaging/test-releases-feed.sh
           . packaging/lib.sh
           "$(find_python)" -I packaging/macos/macho.py self-test
+          "$(find_python)" -I packaging/check-selftest.py test
       - name: fmt
         run: cargo fmt --check
       - name: clippy and tests (default features)

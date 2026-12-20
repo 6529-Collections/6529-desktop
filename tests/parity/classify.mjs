@@ -67,6 +67,7 @@ export function classifyRoute(d, w) {
   if (d.runnerError) add("BROKEN", `runner: ${d.runnerError}`);
   if (d.navigationError) add("BROKEN", `navigation: ${d.navigationError}`);
   const expect = d.expectStatus ?? 200;
+  if (expect === 200 && d.isElectron && d.walletBridgeMissing) add("BROKEN", "wallet bridge missing");
   if (d.documentStatus !== null && d.documentStatus !== expect && !(expect === 200 && d.documentStatus < 400)) {
     const webSame = w && w.documentStatus === d.documentStatus;
     // The older renderer shows its not-found page with a 200 where the website

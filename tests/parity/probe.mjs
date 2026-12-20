@@ -127,6 +127,10 @@ function collect() {
     titleBar: !!document.querySelector('[style*="--core-titlebar-height"]'),
     profileRestoreError: text.includes("Your saved profiles could not be opened"),
     profileSaveError: text.includes("Could not save your profiles"),
+    // Check at collection time. The sealed wallet object cannot be proxied
+    // and may be installed after the initial probe.
+    walletBridgeMissing: typeof window.desktopWallet?.status !== "function" ||
+      typeof window.desktopWallet?.request !== "function",
     isElectron: typeof window.api === "object",
     viewport: { width: innerWidth, height: innerHeight },
     bridgeState: bridge ? bridge.state : null,

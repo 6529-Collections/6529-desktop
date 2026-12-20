@@ -160,6 +160,7 @@ test("website layout: fork-only routes must be absent (404)", async () => {
 
 test("a timeout, failed save or wallet error breaks parity", () => {
   for (const problem of [{timedOut:true}, {profileSaveError:true},
+    {isElectron:true, walletBridgeMissing:true},
     {bridgeErrors:bridgeErrorsFrom({consoleErrors:[{text:"window.desktopWallet.status is not a function"}]})},
     {bridgeErrors:[{kind:"rejected",member:"nativeAuth.saveProfiles"}]},
     {bridgeErrors:[{kind:"rejected",member:"desktopWallet.status"}]}]) {

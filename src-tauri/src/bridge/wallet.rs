@@ -316,8 +316,12 @@ pub async fn wallet_request_status<R: Runtime>(
   let f = require(&app, &webview)?;
   tauri::async_runtime::spawn_blocking(move || {
     let mut status = f.status();
-    if status["pending"] == false {
-      if let Some(event) = super::auth::active_transaction(&app, acknowledged.as_deref()) {
+    if let Some(hash) = acknowledged {
+      // A new request may already be waiting. Only the matching hash in
+      // the active profile can be acknowledged.
+      let _ = super::auth::active_transaction(&app, Some(&hash));
+    } else if status["pending"] == false {
+      if let Some(event) = super::auth::active_transaction(&app, None) {
         status["lastTransaction"] = event;
       }
     }

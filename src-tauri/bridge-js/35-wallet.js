@@ -19,7 +19,7 @@ const acknowledgeTransaction = function (hash) {
   // that goes away before this turn can recover it on the next load.
   setTimeout(function () {
     walletStatus(hash).catch(function () {
-      console.warn("[6529 Desktop] Could not acknowledge the wallet result");
+      console.error("[6529 Desktop] window.desktopWallet could not acknowledge the wallet result");
     });
   }, 0);
 };
@@ -48,7 +48,7 @@ var recoverWalletResult = function () {
       walletLateChannel.emit(event);
     }
   }).catch(function () {
-    console.warn("[6529 Desktop] Could not recover the last wallet result");
+    console.error("[6529 Desktop] window.desktopWallet.status failed");
   });
 };
 
@@ -74,6 +74,7 @@ const walletListen = function (channel, callback) {
 };
 
 const walletFailure = function () {
+  console.error("[6529 Desktop] window.desktopWallet.request failed");
   return { ok: false, code: "failed" };
 };
 

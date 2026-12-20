@@ -3474,14 +3474,7 @@ fn a_new_page_after_sign_out_cannot_receive_the_old_profiles_result() {
     reason: "transaction-mismatch",
     transaction_hash: format!("0x{}", "05".repeat(32)),
   };
-  assert_eq!(
-    handle.join().unwrap(),
-    BridgeResponse::Unconfirmed {
-      code: BridgeCode::Unverified,
-      reason: "profile-changed",
-      transaction_hash: format!("0x{}", "05".repeat(32)),
-    }
-  );
+  assert_eq!(handle.join().unwrap(), expected);
   assert!(s.host.late.lock().unwrap().is_empty());
   let mut event = expected.to_value();
   event["chainId"] = json!(1);

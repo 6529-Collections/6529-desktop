@@ -558,16 +558,9 @@ impl Forwarder {
     };
     // The site ignores late events while it displays a waiting request.
     self.host.status_changed(self.status());
-    if self.host.active_session() != Some(tx.from) {
-      // Reply only to the original request. Never send a late event to
-      // another profile or imply that the wallet cancelled a broadcast.
-      return BridgeResponse::Unconfirmed {
-        code: BridgeCode::Unverified,
-        reason: "profile-changed",
-        transaction_hash: format!("0x{}", crypto::hex(hash)),
-      };
-    }
-    if orphaned {
+    // Return the checked outcome to the original request. Only the original
+    // profile can receive a later event on the new page.
+    if orphaned && self.host.active_session() == Some(tx.from) {
       self
         .host
         .late_transaction(late_event(&response, tx.chain_id));
