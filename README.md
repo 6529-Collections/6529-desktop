@@ -25,15 +25,17 @@ of your choice and to [6529 AI](https://github.com/6529-Collections/6529-ai).
 
 Imagine your Wave is choosing an artist for its next commission. You
 discuss the submissions with other members in peer-to-peer chat. The
-conversation stays offchain. You cast your vote on 6529 Chain and verify
-the result on your own computer.
+conversation stays offchain. Desktop sends your vote to 6529 Chain through
+the gateway you choose. You can verify the result on your own computer.
 
 ## What you can do today
 
-The current release candidate runs the 6529 front end locally on Windows,
-macOS and Linux. You can post in Waves and vote. Some features still use
-[6529.io](https://6529.io) services. Peer-to-peer chat and gateway selection
-are coming to maturity in the coming weeks.
+6529 Desktop runs the front end locally on Windows, macOS and Linux.
+Some features still use [6529.io](https://6529.io) services. In RC9,
+these include posting in Waves and voting.
+
+Peer-to-peer chat and gateway selection are coming to maturity in the
+coming weeks.
 
 [Download 6529 Desktop](https://6529.io/desktop) and follow the
 [installation guide](https://6529.io/desktop/guide).
