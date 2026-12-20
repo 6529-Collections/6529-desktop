@@ -1,12 +1,28 @@
 # 6529 Desktop
 
-6529 Desktop runs [6529.io](https://6529.io) in a desktop window on Windows, macOS and Linux.
-You can read and post in Waves, follow network decisions and vote.
+We’re building **6529 Desktop** so your organization can keep talking and
+making decisions even if [6529.io](https://6529.io) goes offline.
 
-[Download 6529 Desktop](https://6529.io/desktop) for the current release candidate,
-system requirements and known issues. Linux builds do not support calls.
+Desktop is a local front end for the **6529 Protocol**. Here’s how we want
+a vote in a Wave to work.
 
-## What runs on your computer
+You discuss a proposal with other members in peer-to-peer chat. The
+conversation stays offchain. When you vote, the app on your computer
+connects directly to **6529 Chain**. You can verify the result yourself.
+
+## What you can do today
+
+The current release candidate runs the 6529 front end locally on Windows,
+macOS and Linux. You can post in Waves and vote. These features still use
+6529.io services. Peer-to-peer chat and a direct connection to 6529 Chain
+are planned for future releases.
+
+[Download 6529 Desktop](https://6529.io/desktop) and follow the
+[installation guide](https://6529.io/desktop/guide).
+Linux builds do not support calls. See [known issues](https://6529.io/desktop/known-issues)
+for other limitations.
+
+## How the local front end works
 
 The app starts a local web server and opens the bundled website in a system webview.
 The website calls Rust commands to open links, show notifications and handle sign-in.
