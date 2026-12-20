@@ -11,6 +11,7 @@ const warnNotification = function (e) {
   console.warn("[6529 Desktop] notification failed:", e);
 };
 
+let pendingRetries = 0;
 window.notifications = {
   // (id, pfp, title, body, redirectPath, navigationContext). The picture is
   // a remote URL and is not shown by native notifications.
@@ -23,13 +24,21 @@ window.notifications = {
             targetProfileHandle: optionalString(navigationContext.targetProfileHandle),
           }
         : null;
-    invoke("notifications_show", {
+    const request = {
       id: typeof id === "number" || typeof id === "string" ? id : String(id),
       title: optionalString(title),
       body: optionalString(body),
       redirectPath: optionalString(redirectPath),
       navigationContext: ctx,
-    }).catch(warnNotification);
+    };
+    invoke("notifications_show", request).catch(function () {
+      if (pendingRetries >= 32) return;
+      pendingRetries++;
+      setTimeout(function () {
+        pendingRetries--;
+        invoke("notifications_show", request).catch(warnNotification);
+      }, 1000);
+    });
   },
   setBadge: function (count) {
     const n = Math.floor(Number(count));

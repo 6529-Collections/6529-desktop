@@ -160,6 +160,32 @@ test("onStatusChange relays the host's waiting state", async () => {
   assert.equal(typeof window.desktopWallet.onStatusChange(null), "function");
 });
 
+test("a reloaded page recovers a hash without sending a request", async () => {
+  const event = { ok: false, code: "unverified", transactionHash: "0x" + "05".repeat(32), chainId: 1 };
+  const { window, invoked } = loadBridge(async () => ({pending: false, lastTransaction: event}));
+  const received = [];
+  window.desktopWallet.onLateTransaction((result) => received.push(result));
+  await tick();
+  assert.deepEqual(received, [event]);
+  assert.deepEqual(invoked.map((call) => call.cmd), ["wallet_request_status"]);
+});
+
+test("a page that reloads during verification reads the result when the host finishes", async () => {
+  const event = {ok: false, transactionHash: "0x" + "ab".repeat(32), chainId: 1};
+  let state = {pending: true, verifying: true};
+  const { window, hostEmit, invoked } = loadBridge(async () => state);
+  const received = [];
+  window.desktopWallet.onLateTransaction((value) => received.push(value));
+  window.desktopWallet.onStatusChange(() => {});
+  await tick();
+  assert.deepEqual(received, []);
+  state = {pending: false, lastTransaction: event};
+  hostEmit("desktop-wallet-request", {pending: false});
+  await tick();
+  assert.deepEqual(received, [event]);
+  assert.deepEqual(invoked.map((call) => call.cmd), ["wallet_request_status", "wallet_request_status"]);
+});
+
 test("onLateTransaction relays the host's late-transaction event", async () => {
   const { window, hostEmit } = loadBridge(() => Promise.resolve(null));
   const got = [];

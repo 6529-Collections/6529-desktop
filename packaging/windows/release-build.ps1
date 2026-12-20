@@ -30,7 +30,8 @@ $EngineVersion = Read-Pin 'engine/ENGINE.pin' 'version'
 if ($EngineCommit -cne '4d2198cd53d01354c675010de4610d49d34142b1' -or $EngineVersion -cne '0.1.0' -or (Read-Pin $InputsPin 'engine_commit') -cne $EngineCommit) { throw 'Signed Windows engine baseline does not match the engine pins' }
 if ($env:GITHUB_OUTPUT) { "version=$Version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT }
 function Assert-ReleaseFacts($Facts, $Web) {
-  if ($Facts.version -cne $Version -or $Facts.desktop_dirty -isnot [bool] -or $Facts.desktop_dirty -or
+  if ($Facts.node.version -cne ('v' + (Read-Pin 'packaging/node.pin' 'version')) -or
+      $Facts.version -cne $Version -or $Facts.desktop_dirty -isnot [bool] -or $Facts.desktop_dirty -or
       $Facts.desktop_commit -cne $env:GITHUB_SHA -or $Facts.identity -cne 'production' -or $Facts.update_channel -cne 'stable' -or
       $Facts.engine.commit -cne $EngineCommit -or $Facts.engine.version -cne $EngineVersion -or $Web.source.website_commit -cne $WebsiteCommit) {
     throw 'Build provenance differs from the Windows release checkout'
@@ -92,6 +93,15 @@ function Package-Environment([string]$Context) {
 if ($Phase -eq 'Verify') {
   $setup = Get-Asset "6529-Desktop_${Version}_windows-x64-setup.exe"
   Valid-Signature $setup
+  $unpacked = Join-Path $Work 'verified-setup'
+  Expand-Zip $setup $unpacked
+  $runtime = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter 'node.exe')
+  if ($runtime.Count -ne 1) { throw 'Expected a single Node.js runtime in the installer' }
+  Valid-Signature $runtime[0].FullName
+  $actual = & $runtime[0].FullName --version
+  Check-Exit 'bundled Node.js version'
+  if ($actual -cne ('v' + (Read-Pin 'packaging/node.pin' 'version'))) { throw 'Installer Node.js version differs from pin' }
+  Write-Output "Verified installer Node.js $actual"
   & $Bash -lc 'node --test tests/parity/classify.test.mjs web/server.test.mjs'
   Check-Exit 'static parity and server tests'
   & "$PSScriptRoot/test-install.ps1" -Installer $setup -InstallDir 'C:/DesktopReleaseTest/app' -Product '6529 Desktop' -Identifier 'io.6529.desktop' -Scheme 'core6529' -ExpectedVersion $Version
@@ -103,6 +113,8 @@ if ($Phase -eq 'Inputs') {
   $webZip = Get-Asset "web-$($WebsiteCommit.Substring(0, 10)).zip"
   if ((Get-FileHash $webZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $WebHash) { throw 'Web transfer checksum mismatch' }
   Expand-Zip $webZip $Context
+  & node (Join-Path $Repo 'web/build-source.cjs') original (Join-Path $Context 'web')
+  Check-Exit 'original web bundle digest'
   $build = Get-Content (Join-Path $Context 'web/BUILD.json') -Raw | ConvertFrom-Json
   if ($build.website_commit -cne $WebsiteCommit -or -not $build.desktop_ipc_csp -or $build.api_endpoint -ne 'https://api.6529.io') { throw 'Unexpected web provenance' }
   # The identity/waves move schedule and the 6529 Network chain settings, read

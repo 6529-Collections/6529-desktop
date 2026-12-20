@@ -4,6 +4,7 @@
 export const BRIDGE_NAMES = [
   "api",
   "nativeAuth",
+  "desktopWallet",
   "store",
   "notifications",
   "updater",

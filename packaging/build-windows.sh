@@ -129,6 +129,7 @@ check_sharp_version "$web"
 # bundled website's (lib.sh check_network_pin), as for macOS and
 # packaging/windows/release-build.ps1.
 [ $production -eq 0 ] || check_network_pin "$web" "$repo_root"
+[ $production -eq 0 ] || check_release_source "$web" check
 log "web bundle layout: $(web_layout "$web")"
 check_engine "$engine" .exe
 if [ -n "${NODE_DIR:-}" ]; then

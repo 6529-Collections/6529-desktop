@@ -802,6 +802,7 @@ pub fn deeplink_navigation_ready(app: AppHandle, webview: tauri::Webview) -> Res
   }
   let state = app.state::<DeepLinks>();
   let mut queue = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+  crate::bridge::updater::page_signal(&app, crate::bridge::updater::PageSignal::Interactive);
   let held = queue.set_ready();
   deliver(&app, held);
   Ok(())

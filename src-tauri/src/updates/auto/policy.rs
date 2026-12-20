@@ -326,6 +326,23 @@ pub fn offered_for(
   platform: Platform,
   now: u64,
 ) -> Result<Plan, Nothing> {
+  let (me, latest) = candidate(feed, running, build_channel, now)?;
+  let file = platform.pick(latest).cloned().ok_or_else(|| {
+    Nothing::NotAllowed(format!(
+      "the list names no installer of {} for this computer",
+      latest.version
+    ))
+  })?;
+  Ok(make_plan(feed, me, latest, platform, file))
+}
+
+/// Notices and installation must agree even when the newest entry is refused.
+pub(crate) fn candidate<'a>(
+  feed: &'a Feed,
+  running: &str,
+  build_channel: &str,
+  now: u64,
+) -> Result<(Own, &'a Release), Nothing> {
   let me = own_on(feed, running, build_channel);
   if !me.listed {
     return Err(Nothing::Unlisted);
@@ -353,12 +370,16 @@ pub fn offered_for(
       latest.version
     )));
   }
-  let file = platform.pick(latest).cloned().ok_or_else(|| {
-    Nothing::NotAllowed(format!(
-      "the list names no installer of {} for this computer",
-      latest.version
-    ))
-  })?;
+  Ok((me, latest))
+}
+
+fn make_plan(
+  feed: &Feed,
+  me: Own,
+  latest: &Release,
+  platform: Platform,
+  file: ReleaseFile,
+) -> Plan {
   let back = back_rule(
     feed,
     &me.current,
@@ -370,12 +391,12 @@ pub fn offered_for(
     .iter()
     .find(|r| r.version == me.current)
     .and_then(|r| platform.pick(r).cloned());
-  Ok(Plan {
+  Plan {
     from: me.current,
     version: latest.version.clone(),
     file,
     urgent: latest.is_urgent(),
     back,
     from_file,
-  })
+  }
 }

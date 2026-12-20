@@ -157,3 +157,12 @@ test("website layout: fork-only routes must be absent (404)", async () => {
   // Still served: the website build should not have it.
   assert.equal(classifyRoute(ok({ ...absent, documentStatus: 200 }), null).status, "BROKEN");
 });
+
+test("a timeout, failed save or wallet error breaks parity", () => {
+  for (const problem of [{timedOut:true}, {profileSaveError:true},
+    {bridgeErrors:bridgeErrorsFrom({consoleErrors:[{text:"window.desktopWallet.status is not a function"}]})},
+    {bridgeErrors:[{kind:"rejected",member:"nativeAuth.saveProfiles"}]},
+    {bridgeErrors:[{kind:"rejected",member:"desktopWallet.status"}]}]) {
+    assert.equal(classifyRoute(ok(problem),ok()).status,"BROKEN");
+  }
+});

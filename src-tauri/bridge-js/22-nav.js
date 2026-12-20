@@ -5,7 +5,8 @@
 
 const nav = window.navigation;
 const hasNavigationApi =
-  !!nav && typeof nav.back === "function" && typeof nav.canGoBack === "boolean";
+  !!nav && typeof nav.back === "function" && typeof nav.forward === "function" &&
+  typeof nav.canGoBack === "boolean" && typeof nav.canGoForward === "boolean";
 
 // Without the Navigation API (WKWebView before Safari 26: macOS 12-15), the
 // page cannot ask whether it can go forward, and history.length does not drop
@@ -113,7 +114,9 @@ if (hasNavigationApi) {
   window.addEventListener("popstate", function (e) {
     const index = navStateIndex(e.state);
     if (index !== null) {
+      const saved = loadNavTrack();
       navTrack.current = index;
+      navTrack.max = Math.max(index, saved ? saved.max : navTrack.max);
     } else {
       // A new fragment entry (location.hash = ...): it follows this one.
       navTrack.current += 1;

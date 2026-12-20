@@ -17,6 +17,21 @@ id=io.6529.desktop.dev
 log="$HOME/Library/Logs/$id/web-server.log"
 mnt="$(mktemp -d /tmp/pkdmg.XXXX)"
 ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
+check_engine() {
+  python3 - "$log" <<'PY'
+import json, sys
+with open(sys.argv[1]) as source:
+    line = next((s for s in source if "engine selftest: " in s), "")
+if not line:
+    sys.exit("The page did not report engine status")
+page = json.loads(line.split("engine selftest: ", 1)[1])
+status = page["status"]
+if (page["api"] != "object" or not page["origin"].startswith("http://localhost:")
+        or status["available"] is not True or status["running"] is not True
+        or status["error"] is not None or not status["apiVersion"]):
+    sys.exit("The engine did not start")
+PY
+}
 ours() { pgrep -fl "$scratch/" || true; }
 
 [ -z "$(pgrep -f "desktop-6529" || true)" ] || { echo "another 6529 Desktop build is running"; exit 1; }
@@ -31,8 +46,9 @@ echo "copied $(basename "$app") from the dmg in $(( $(ms) - t0 )) ms ($(du -sm "
 codesign --verify --deep --strict "$app" && echo "codesign: valid (ad hoc)"
 spctl -a -vv "$app" 2>&1 | sed 's/^/spctl: /' || true
 
+mkdir -p "$(dirname "$log")"
 for run in cold warm; do
-  : > "$log" 2>/dev/null || true
+  : > "$log"
   t0=$(ms)
   open --env DESKTOP_ENGINE_SELFTEST=1 "$app"
   ready="" result=""
@@ -42,7 +58,7 @@ for run in cold warm; do
     sleep 0.2
   done
   echo "$run: server ready ${ready:-?} ms, page self-test answered ${result:-TIMEOUT} ms"
-  grep -o "engine selftest: .*" "$log" | head -n 1
+  check_engine
   sleep 3
   screencapture -x "$scratch/shot-$run.png" && echo "screenshot $scratch/shot-$run.png"
   lsof -nP -iTCP -sTCP:LISTEN | awk '$1=="node"{print "listening: " $1, $2, $9}'
@@ -50,17 +66,20 @@ for run in cold warm; do
   osascript -e "quit app id \"$id\""
   for _ in $(seq 1 100); do [ -z "$(ours)" ] && break; sleep 0.2; done
   left="$(ours)"
+  [ -z "$left" ] || { echo "Desktop processes survived quit" >&2; exit 1; }
   echo "after quit: ${left:-no processes left}"
 done
 # Crash: kill -9 the host; the Node child must follow (stdin lifeline).
-: > "$log" 2>/dev/null || true
+: > "$log"
 open --env DESKTOP_ENGINE_SELFTEST=1 "$app"
 for _ in $(seq 1 600); do grep -q "engine selftest:" "$log" 2>/dev/null && break; sleep 0.2; done
+check_engine
 host_pid="$(pgrep -f "$app/Contents/MacOS/" | head -n 1)"
 kill -9 "$host_pid"
 t0=$(ms)
 for _ in $(seq 1 100); do [ -z "$(ours)" ] && break; sleep 0.1; done
 left="$(ours)"
+[ -z "$left" ] || { echo "Desktop processes survived the crash" >&2; exit 1; }
 echo "crash (kill -9 host $host_pid): ${left:-children gone in $(( $(ms) - t0 )) ms}"
 pgrep -fl "com.apple.WebKit" | grep -i "$id" || true
 rm -rf "$app"

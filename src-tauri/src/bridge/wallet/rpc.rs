@@ -79,7 +79,13 @@ pub enum RpcError {
 
 /// Sends one JSON-RPC call to one URL.
 pub trait Transport: Send + Sync {
-  fn call(&self, url: &str, method: &str, params: Value) -> Result<Value, RpcError>;
+  fn call(
+    &self,
+    url: &str,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+  ) -> Result<Value, RpcError>;
 }
 
 /// JSON-RPC over HTTPS with ureq (rustls, webpki roots; the same stack as
@@ -108,12 +114,21 @@ impl HttpTransport {
 }
 
 impl Transport for HttpTransport {
-  fn call(&self, url: &str, method: &str, params: Value) -> Result<Value, RpcError> {
+  fn call(
+    &self,
+    url: &str,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+  ) -> Result<Value, RpcError> {
     use std::io::Read;
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     let mut response = self
       .agent
       .post(url)
+      .config()
+      .timeout_global(Some(timeout.min(CALL_TIMEOUT)))
+      .build()
       .header("Content-Type", "application/json")
       .send(body.to_string().as_str())
       .map_err(|_| RpcError::Transport)?;
@@ -199,6 +214,22 @@ impl RpcClient {
     params: Value,
     log: &dyn Fn(&str),
   ) -> Result<Value, RpcError> {
+    self.call_until(chain_id, method, params, log, Instant::now() + CALL_TIMEOUT)
+  }
+
+  fn call_until(
+    &self,
+    chain_id: u64,
+    method: &str,
+    params: Value,
+    log: &dyn Fn(&str),
+    deadline: Instant,
+  ) -> Result<Value, RpcError> {
+    let remaining = || {
+      deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(RpcError::Transport)
+    };
     let Some((_, urls)) = self.endpoints.iter().find(|(c, _)| *c == chain_id) else {
       return Err(RpcError::WrongChain);
     };
@@ -210,7 +241,9 @@ impl RpcClient {
     for i in order {
       let url = &urls[i];
       if Some(i) != chosen {
-        let answered = self.transport.call(url, "eth_chainId", json!([]));
+        let answered = self
+          .transport
+          .call(url, "eth_chainId", json!([]), remaining()?);
         let serves = answered
           .as_ref()
           .ok()
@@ -235,7 +268,10 @@ impl RpcClient {
           host_of(url)
         ));
       }
-      match self.transport.call(url, method, params.clone()) {
+      match self
+        .transport
+        .call(url, method, params.clone(), remaining()?)
+      {
         Ok(value) => return Ok(value),
         Err(e) => {
           self.set_chosen(chain_id, None);
@@ -372,13 +408,15 @@ impl TxVerifier for RpcVerifier {
     let hash_text = format!("0x{}", crypto::hex(hash));
     let mut answered = false;
     loop {
-      match self.client.call(
+      match self.client.call_until(
         check.chain_id,
         "eth_getTransactionByHash",
         json!([hash_text]),
         log,
+        deadline,
       ) {
         Ok(Value::Null) => answered = true,
+        Ok(_) if Instant::now() >= deadline => return Verdict::RpcUnavailable,
         Ok(tx) => return compare(&tx, check, hash),
         Err(_) => {}
       }
@@ -651,6 +689,26 @@ mod tests {
   }
 
   #[test]
+  fn a_slow_transaction_lookup_cannot_report_success() {
+    let server = serve(Arc::new(|method: &str, _: &Value| match method {
+      "eth_chainId" => ok(json!("0xaa36a7")),
+      _ => {
+        std::thread::sleep(Duration::from_millis(200));
+        ok(tx())
+      }
+    }));
+    let verifier = RpcVerifier::with_timing(
+      client_for(vec![server.url.clone()]),
+      Duration::from_millis(2),
+      Duration::from_millis(60),
+    );
+    assert_eq!(
+      verifier.verify(&check(), &HASH, &quiet),
+      Verdict::RpcUnavailable
+    );
+  }
+
+  #[test]
   fn not_visible_versus_unavailable() {
     let server = serve(Arc::new(|method: &str, _: &Value| match method {
       "eth_chainId" => ok(json!("0xaa36a7")),
@@ -733,13 +791,13 @@ mod tests {
     ] {
       let text = body.to_string();
       let server = serve(Arc::new(move |_: &str, _: &Value| (200, text.clone())));
-      let got = HttpTransport::new().call(&server.url, "eth_chainId", json!([]));
+      let got = HttpTransport::new().call(&server.url, "eth_chainId", json!([]), CALL_TIMEOUT);
       assert_eq!(got, Err(RpcError::Response), "{body}");
     }
     // A redirect is a failure (never followed).
     let server = serve(Arc::new(|_: &str, _: &Value| (302, String::new())));
     assert_eq!(
-      HttpTransport::new().call(&server.url, "eth_chainId", json!([])),
+      HttpTransport::new().call(&server.url, "eth_chainId", json!([]), CALL_TIMEOUT),
       Err(RpcError::Transport)
     );
   }

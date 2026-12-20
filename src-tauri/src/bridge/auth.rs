@@ -94,6 +94,22 @@ pub fn active_session_address<R: Runtime>(app: &AppHandle<R>) -> Option<String> 
     .active_session_address()
 }
 
+pub(super) fn save_transaction<R: Runtime>(app: &AppHandle<R>, address: &str, event: Value) {
+  let saved = app
+    .try_state::<NativeAuthState>()
+    .and_then(|auth| auth.0.transaction(address, Some(event)).ok().flatten());
+  if saved.is_none() {
+    crate::web_server::log_host(app, "wallet: could not save the transaction result");
+  }
+}
+
+pub(super) fn active_transaction<R: Runtime>(app: &AppHandle<R>) -> Option<Value> {
+  let auth = app.try_state::<NativeAuthState>()?;
+  let active = auth.0.active_session_address()?;
+  let event = auth.0.transaction(&active, None).ok()??;
+  (auth.0.active_session_address().as_deref() == Some(active.as_str())).then_some(event)
+}
+
 /// Only the main window, while it shows http://localhost:<app port>, may call
 /// these commands (Electron's `isMainRenderer`). The capability already limits
 /// them to the main window at http://localhost:*; this pins the exact port.

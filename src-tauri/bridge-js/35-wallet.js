@@ -10,10 +10,47 @@
 const walletStatusChannel = hostChannel("desktop-wallet-request");
 const walletLateChannel = hostChannel("desktop-wallet-late-transaction");
 
+// Subscribe before reading the signed-in account's last transaction.
+let resultGeneration = 0;
+let lastReported;
+let recoverWhenIdle = false;
+var recoverWalletResult = function () {
+  const generation = ++resultGeneration;
+  if (!walletLateChannel.count()) return;
+  walletLateChannel.ready().then(function () {
+    return desktopWallet.status();
+  }).then(function (state) {
+    if (generation !== resultGeneration || !state) return;
+    recoverWhenIdle = !!(state.pending && state.verifying);
+    if (state.pending) return;
+    const event = state.lastTransaction;
+    if (!event) {
+      lastReported = undefined;
+      return;
+    }
+    const hash = event.transactionHash || event.value;
+    if (hash && hash !== lastReported) {
+      lastReported = hash;
+      walletLateChannel.emit(event);
+    }
+  }).catch(function () {
+    console.warn("[6529 Desktop] Could not recover the last wallet result");
+  });
+};
+
 const walletListen = function (channel, callback) {
   if (typeof callback !== "function") return function () {};
   const listener = function (_event, payload) {
+    if (channel === walletLateChannel) {
+      recoverWhenIdle = false;
+      resultGeneration++;
+      lastReported = payload.transactionHash || payload.value;
+    }
     callback(payload);
+    if (channel === walletStatusChannel && !payload.pending && recoverWhenIdle) {
+      recoverWhenIdle = false;
+      recoverWalletResult();
+    }
   };
   channel.on(listener);
   return function () {
@@ -42,6 +79,9 @@ const desktopWallet = {
   request: function (request) {
     return invoke("wallet_request", { request: request === undefined ? null : request }).then(
       function (response) {
+        if (request && request.method === "eth_sendTransaction" && response) {
+          lastReported = response.transactionHash || response.value;
+        }
         return response && typeof response === "object" ? response : walletFailure();
       },
       walletFailure
@@ -75,7 +115,7 @@ const desktopWallet = {
   },
   /**
    * `{ pending: false }` or `{ pending: true, code, method, expiresAt }`,
-   * plus `verifying: true` while a returned transaction hash is checked.
+   * with an optional lastTransaction for the active profile when idle,\n   * or `verifying: true` while a returned transaction hash is checked.
    */
   status: function () {
     return invoke("wallet_request_status");
@@ -96,7 +136,9 @@ const desktopWallet = {
    * the listener.
    */
   onLateTransaction: function (callback) {
-    return walletListen(walletLateChannel, callback);
+    const off = walletListen(walletLateChannel, callback);
+    recoverWalletResult();
+    return off;
   },
 };
 

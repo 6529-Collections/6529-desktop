@@ -225,7 +225,7 @@ impl ProfileStorage {
     backend: &str,
     value: &Value,
     has_session: &dyn Fn(&str) -> bool,
-  ) -> Result<(), String> {
+  ) -> Result<DesktopProfileState, String> {
     let state = parse_state(value)?;
     let failed = self
       .failed_restores
@@ -234,7 +234,9 @@ impl ProfileStorage {
     if failed.contains(backend) {
       return Err("Restore saved Desktop profiles before saving changes".to_owned());
     }
-    self.write(backend, &retain_sessions(&state, has_session))
+    let saved = retain_sessions(&state, has_session);
+    self.write(backend, &saved)?;
+    Ok(saved)
   }
 
   fn restore_snapshot(
@@ -296,15 +298,29 @@ impl ProfileStorage {
   }
 
   fn write(&self, backend: &str, state: &DesktopProfileState) -> Result<(), String> {
+    let mut all = self
+      .read_file()
+      .map_err(|_| "Could not read saved Desktop profiles")?;
     let entry = if state.accounts.is_empty() {
       // An explicit empty marker prevents reimport after logout and needs no
       // credential-store access.
       json!({ "version": 1, "empty": true })
     } else {
-      let plain = serde_json::to_string(state).map_err(|e| e.to_string())?;
+      let mut snapshot = state.to_value();
+      // Only the host can add transaction records. Never import them from the page.
+      if let Some(cipher) = all
+        .get(&storage_key(backend))
+        .and_then(|entry| entry["cipherTextBase64"].as_str())
+      {
+        let old = self.open_snapshot(backend, cipher)?;
+        if let Some(mut records) = old["transactions"].as_object().cloned() {
+          records.retain(|address, _| state.accounts.iter().any(|a| a.address == *address));
+          snapshot["transactions"] = Value::Object(records);
+        }
+      }
+      let plain = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
       json!({ "version": 1, "cipherTextBase64": self.encrypt(backend, &plain)? })
     };
-    let mut all = self.read_file().unwrap_or_default();
     all.insert(storage_key(backend), entry);
     write_atomic(&self.file, &Value::Object(all))?;
     if state.accounts.is_empty() {
@@ -314,6 +330,52 @@ impl ProfileStorage {
       let _ = self.secrets.delete(&profile_key_account(backend));
     }
     Ok(())
+  }
+
+  fn open_snapshot(&self, backend: &str, cipher: &str) -> Result<Value, String> {
+    let plain = self.decrypt(backend, cipher)?;
+    serde_json::from_str(&plain).map_err(|_| "Could not read saved Desktop profiles".into())
+  }
+
+  /// Only accept a result for an account that still belongs to this backend.
+  /// A read returns the newest result for that account after a reload.
+  pub fn transaction(
+    &self,
+    backend: &str,
+    address: &str,
+    event: Option<Value>,
+  ) -> Result<Option<Value>, String> {
+    let failed = self
+      .failed_restores
+      .lock()
+      .map_err(|_| "profile storage lock poisoned")?;
+    if failed.contains(backend) {
+      return Err("Restore Desktop profiles first".into());
+    }
+    let mut all = self.read_file()?;
+    let Some(entry) = all.get_mut(&storage_key(backend)) else {
+      return Ok(None);
+    };
+    let Some(cipher) = entry["cipherTextBase64"].as_str() else {
+      return Ok(None);
+    };
+    let mut snapshot = self.open_snapshot(backend, cipher)?;
+    let address = address.to_ascii_lowercase();
+    if !parse_state(&snapshot)?
+      .accounts
+      .iter()
+      .any(|a| a.address == address)
+    {
+      return Ok(None);
+    }
+    if let Some(event) = event {
+      snapshot["transactions"][&address] = event;
+      entry["cipherTextBase64"] = json!(self.encrypt(backend, &snapshot.to_string())?);
+      let saved = snapshot["transactions"][&address].clone();
+      write_atomic(&self.file, &Value::Object(all))?;
+      return Ok(Some(saved));
+    }
+    Ok(snapshot["transactions"].get(&address).cloned())
   }
 
   fn read_file(&self) -> Result<Map<String, Value>, String> {
@@ -605,6 +667,49 @@ mod tests {
     assert!(storage.restore("https://other", &json!({}), &all).is_err());
     assert!(!storage.has_restore_failure("https://other"));
     let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn transaction_follows_only_its_profile_across_saves_and_restart() {
+    let dir = temp_dir("tx-recovery");
+    let keys = Arc::new(MemoryStore::new());
+    let storage = ProfileStorage::new(&dir, keys.clone());
+    let both = state(json!([account(A, false), account(B, false)]), json!(A));
+    storage.save(BACKEND, &both, &|_| true).unwrap();
+    let event = json!({"chainId":1,"transactionHash":"private-example-hash","ok":false});
+    storage
+      .transaction(BACKEND, A, Some(event.clone()))
+      .unwrap();
+    assert!(!fs::read_to_string(storage.file())
+      .unwrap()
+      .contains("private-example-hash"));
+    let reopened = ProfileStorage::new(&dir, keys);
+    let restored = reopened.restore(BACKEND, &both, &|_| true).unwrap();
+    assert!(restored.to_value().get("transactions").is_none());
+    assert_eq!(reopened.transaction(BACKEND, B, None).unwrap(), None);
+    assert_eq!(reopened.transaction(BACKEND, A, None).unwrap(), Some(event));
+    reopened
+      .save(
+        BACKEND,
+        &state(json!([account(B, false)]), json!(B)),
+        &|_| true,
+      )
+      .unwrap();
+    reopened.save(BACKEND, &both, &|_| true).unwrap();
+    assert_eq!(reopened.transaction(BACKEND, A, None).unwrap(), None);
+    let _ = fs::remove_dir_all(dir);
+  }
+
+  #[test]
+  fn unreadable_profiles_survive_a_save() {
+    let dir = temp_dir("bad-save");
+    let storage = ProfileStorage::new(&dir, Arc::new(MemoryStore::new()));
+    let current = state(json!([account(A, false)]), json!(A));
+    storage.save(BACKEND, &current, &|_| true).unwrap();
+    fs::write(storage.file(), b"{broken").unwrap();
+    assert!(storage.save(BACKEND, &current, &|_| true).is_err());
+    assert_eq!(fs::read(storage.file()).unwrap(), b"{broken");
+    let _ = fs::remove_dir_all(dir);
   }
 
   #[test]

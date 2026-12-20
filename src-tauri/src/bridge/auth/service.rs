@@ -387,10 +387,14 @@ impl NativeAuth {
   /// `restoreProfiles(current)`.
   pub fn restore_profiles(&self, current: &Value) -> AuthResult<Value> {
     let backend = self.backend()?.to_owned();
+    let mut active = self
+      .active
+      .lock()
+      .map_err(|_| "Profile state unavailable")?;
     let state = self
       .profiles
       .restore(&backend, current, &|a| self.has_desktop_session(a))?;
-    self.set_active(state.active_address.clone());
+    *active = state.active_address.clone();
     Ok(state.to_value())
   }
 
@@ -398,20 +402,20 @@ impl NativeAuth {
   pub fn save_profiles(&self, state: &Value) -> AuthResult<()> {
     let backend = self.backend()?.to_owned();
     let has_session = |a: &str| self.has_desktop_session(a);
-    self.profiles.save(&backend, state, &has_session)?;
-    let active = super::profiles::parse_state(state)
-      .ok()
-      .and_then(|s| super::profiles::retain_sessions(&s, &has_session).active_address);
-    self.set_active(active);
+    let mut active = self
+      .active
+      .lock()
+      .map_err(|_| "Profile state unavailable")?;
+    let saved = self.profiles.save(&backend, state, &has_session)?;
+    *active = saved.active_address;
     Ok(())
   }
 
-  fn set_active(&self, address: Option<String>) {
-    *self.active.lock().unwrap_or_else(|e| e.into_inner()) = address;
+  pub fn transaction(&self, address: &str, event: Option<Value>) -> AuthResult<Option<Value>> {
+    Ok(self.profiles.transaction(self.backend()?, address, event)?)
   }
 
-  /// wallet-forwarding: the signed-in active profile's address (lower case),
-  /// only while the host holds a Desktop session (refresh token) for it.
+  /// The caller still checks the session before sending a wallet request.
   pub fn active_session_address(&self) -> Option<String> {
     let active = self
       .active

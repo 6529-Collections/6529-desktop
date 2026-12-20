@@ -42,16 +42,17 @@ jobs:
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
       - name: Bridge script tests
         working-directory: .
-        run: node --test tests/bridge/*.test.mjs
+        run: node --test tests/bridge/*.test.mjs tests/parity/classify.test.mjs
       - name: Web build script tests
         working-directory: .
-        run: node --test web/production-env.test.mjs web/wallet-tables.test.mjs
+        run: node --test web/production-env.test.mjs web/wallet-tables.test.mjs web/server.test.mjs web/build-source.test.mjs
       - name: Production network pin check (packaging/lib.sh)
         working-directory: .
         run: bash packaging/test-network-pin.sh
       - name: Release scripts (release assembly, release list, Mach-O reader)
         working-directory: .
         run: |
+          bash packaging/test-web-layout.sh
           bash packaging/test-release-assembly.sh
           bash packaging/test-releases-feed.sh
           . packaging/lib.sh

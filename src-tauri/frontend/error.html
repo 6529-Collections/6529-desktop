@@ -11,8 +11,16 @@
 <header class="titlebar" data-desktop-drag-region><span class="titlebar-name">6529 Desktop</span></header>
 <main>
 <h1 hidden>6529 Desktop could not start</h1>
-<p hidden>The built-in web server did not start. Restart the app. If this keeps happening, send the log files from the folder below to the 6529 team.</p>
+<p hidden>The built-in web server did not start. Restart the app. If this keeps happening, make a copy of the log files in the folder below. Remove personal details, local paths and account data from the copy before sharing it with the 6529 team.</p>
 <pre id="detail"></pre>
+<details hidden>
+<summary>Prepare a log excerpt to share</summary>
+<p>Paste only the lines you need. This tool runs locally. Review the result for names, account details, and other private information before copying it.</p>
+<label for="excerpt">Log excerpt</label>
+<textarea id="excerpt" rows="6" maxlength="65536" spellcheck="false" autocomplete="off"></textarea>
+<button id="redact" type="button">Remove common personal details</button>
+<p id="review" role="status"></p>
+</details>
 </main>
 </body>
 </html>

@@ -22,6 +22,10 @@ the top document. The host registers commands in [lib.rs](../src-tauri/src/lib.r
 [The runtime capability](../src-tauri/capabilities-runtime/main-window.json)
 grants permissions to the main window for the exact origin, including its port.
 
+Every route on that origin has the same native permissions. A script that
+runs in the page can call the same commands as the website. The startup
+and error pages use a separate origin. They have no wallet access.
+
 The host checks origin. It cannot distinguish a same-origin frame from the
 top document by origin alone. A same-origin frame can reach the parent’s
 bridge. Serve only trusted content from the app origin.

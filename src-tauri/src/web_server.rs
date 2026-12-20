@@ -182,9 +182,13 @@ pub fn start_in_background(app: AppHandle) {
         Ok(window) => {
           set_status(&app, Status::Ready);
           log_host(&app, &format!("ready at http://localhost:{port}/"));
-          crate::bridge::updater::web_ready(&app);
           log_startup(&app, "web server answering");
-          let _ = window.navigate(crate::window::app_origin_url(port));
+          if window
+            .navigate(crate::window::app_origin_url(port))
+            .is_err()
+          {
+            return fail(&app, "The main page could not open");
+          }
           supervise(&app);
         }
         Err(err) => {
@@ -262,18 +266,53 @@ pub fn log_startup<R: tauri::Runtime>(app: &AppHandle<R>, milestone: &str) {
   log_host(app, &format!("startup: {milestone} +{ms} ms"));
 }
 
+// Host lines and both child pipes share one limit. Keep draining the pipes
+// when the file fills so logging cannot stall the server.
+struct LimitedLog(fs::File);
+
+const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
+impl Write for LimitedLog {
+  fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let left = MAX_LOG_BYTES.saturating_sub(self.0.metadata()?.len()) as usize;
+    self.0.write_all(&bytes[..left.min(bytes.len())])?;
+    Ok(bytes.len())
+  }
+  fn flush(&mut self) -> std::io::Result<()> {
+    self.0.flush()
+  }
+}
+
+#[test]
+fn log_limit_still_accepts_child_output() {
+  let path = std::env::temp_dir().join(format!("desktop-log-limit-{}", std::process::id()));
+  let mut log = LimitedLog(
+    OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(&path)
+      .unwrap(),
+  );
+  log.write_all(&vec![0; MAX_LOG_BYTES as usize - 1]).unwrap();
+  log.write_all(b"more").unwrap();
+  assert_eq!(log.0.metadata().unwrap().len(), MAX_LOG_BYTES);
+  drop(log);
+  fs::remove_file(path).unwrap();
+}
+
 /// Appends a host line to the web server log (and stderr in debug builds).
 pub fn log_host<R: tauri::Runtime>(app: &AppHandle<R>, line: &str) {
   if cfg!(debug_assertions) {
     eprintln!("[6529 Desktop] {line}");
   }
   if let Ok(dir) = app.path().app_log_dir() {
-    if let Ok(mut file) = OpenOptions::new()
+    if let Ok(file) = OpenOptions::new()
       .create(true)
       .append(true)
       .open(dir.join(LOG_FILE))
     {
-      let _ = writeln!(file, "[desktop {}] {line}", unix_secs());
+      let _ = LimitedLog(file).write_all(format!("[desktop {}] {line}\n", unix_secs()).as_bytes());
     }
   }
 }
@@ -285,6 +324,7 @@ fn set_status(app: &AppHandle, status: Status) {
 }
 
 fn fail(app: &AppHandle, err: &str) {
+  crate::bridge::updater::page_signal(app, crate::bridge::updater::PageSignal::Started);
   log_host(app, &format!("web server failed: {err}"));
   set_status(app, Status::Failed(err.to_string()));
   shutdown_child_only(app);
@@ -430,7 +470,7 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
     // as long as it lives and never writes to it.
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
-    .stderr(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
+    .stderr(Stdio::piped())
     .env_clear();
   for key in PASSTHROUGH_ENV {
     if let Some(value) = std::env::var_os(key) {
@@ -455,6 +495,24 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
     .map_err(|kind| origin::unavailable(port, kind, |line| log_host(app, line)))?;
   let mut tree =
     ChildTree::spawn(cmd).map_err(|e| format!("could not start {}: {e}", paths.node.display()))?;
+  let mut stderr = tree
+    .child_mut()
+    .stderr
+    .take()
+    .expect("piped web server stderr");
+  let mut errors = LimitedLog(log.try_clone().map_err(|e| e.to_string())?);
+  std::thread::Builder::new()
+    .name("web-server-errors".into())
+    .spawn(move || {
+      let mut buf = [0; 8192];
+      while let Ok(n) = stderr.read(&mut buf) {
+        if n == 0 {
+          break;
+        }
+        let _ = errors.write_all(&buf[..n]);
+      }
+    })
+    .map_err(|e| format!("Cannot read web server errors ({e})"))?;
   let stdout = tree
     .child_mut()
     .stdout
@@ -471,7 +529,7 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
   std::thread::Builder::new()
     .name("web-server-output".into())
     .spawn(move || {
-      let _ = readiness::relay(stdout, log, port, &signal);
+      let _ = readiness::relay(stdout, LimitedLog(log), port, &signal);
     })
     .map_err(|e| format!("can't read the web server's output: {e}"))?;
 

@@ -19,7 +19,7 @@
 //   first). The next start of the app reads it: the new release running
 //   begins its probation (`Watching`); the old one still running means the
 //   install did not take, which counts one of `MAX_TRIES`.
-// - Probation: the new release must reach a healthy run (its web server
+// - Probation: the new release must reach a healthy run (its main page
 //   ready, then `HEALTHY_SECS` up, or a clean quit after ready) before
 //   `MAX_LAUNCHES` starts. More starts without one: it goes back, if the
 //   list allows (policy::Back::Yes) and the way back is at hand, and the
@@ -47,7 +47,7 @@ pub const MAX_TRIES: u32 = 3;
 /// Starts of a new release without a healthy run before it goes back (the
 /// validator's `MAX_RESTARTS`).
 pub const MAX_LAUNCHES: u32 = 3;
-/// How long a new release must run after its web server is ready to be
+/// How long a new release must run after its main page is ready to be
 /// healthy (the validator's `HEALTHY_SECS`).
 pub const HEALTHY_SECS: u64 = 2 * 60;
 /// "Update now" after a failed download waits this long.
@@ -170,7 +170,7 @@ pub enum Phase {
     back: Back,
     /// Starts of `to` so far.
     launches: u32,
-    /// When its web server was ready in this run.
+    /// When its main page was ready in this run.
     ready_at: Option<u64>,
   },
   /// `to` failed its probation; the installer of `from` was asked to put
@@ -618,7 +618,7 @@ impl State {
     }
   }
 
-  /// The web server of `running` is ready.
+  /// The main page of `running` is ready.
   pub fn web_ready(&mut self, running: &str, now: u64) {
     if let Phase::Watching { to, ready_at, .. } = &mut self.phase {
       if super::policy::same(running, to) && ready_at.is_none() {

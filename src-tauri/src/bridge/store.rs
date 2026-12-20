@@ -32,6 +32,7 @@ pub const MAX_KEYS: usize = 1024;
 pub struct KvStore {
   path: PathBuf,
   data: BTreeMap<String, Value>,
+  read_failed: bool,
 }
 
 impl KvStore {
@@ -39,17 +40,26 @@ impl KvStore {
   /// corrupt file is moved aside to `<name>.corrupt` and the store starts
   /// empty, so one bad write never blocks the app.
   pub fn load(path: PathBuf) -> Self {
+    let mut read_failed = false;
     let data = match fs::read(&path) {
       Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, Value>>(&bytes) {
         Ok(map) => map,
         Err(_) => {
-          let _ = fs::rename(&path, path.with_extension("json.corrupt"));
+          let backup = path.with_extension("json.corrupt");
+          read_failed = backup.exists() || fs::rename(&path, backup).is_err();
           BTreeMap::new()
         }
       },
-      Err(_) => BTreeMap::new(),
+      Err(e) => {
+        read_failed = e.kind() != std::io::ErrorKind::NotFound;
+        BTreeMap::new()
+      }
     };
-    Self { path, data }
+    Self {
+      path,
+      data,
+      read_failed,
+    }
   }
 
   pub fn get(&self, key: &str) -> Option<&Value> {
@@ -59,6 +69,9 @@ impl KvStore {
   /// Sets `key`. Rejects oversized keys or values and changes that would
   /// exceed the store limits; on a write failure the memory copy is restored.
   pub fn set(&mut self, key: String, value: Value) -> Result<(), String> {
+    if self.read_failed {
+      return Err("Cannot save before reading the Desktop store".into());
+    }
     validate_key(&key)?;
     let value_len = serde_json::to_vec(&value).map_err(|e| e.to_string())?.len();
     if value_len > MAX_VALUE_BYTES {
@@ -214,6 +227,19 @@ mod tests {
     assert_eq!(reloaded.get("n"), Some(&Value::Null));
     assert!(!path.with_extension("json.tmp").exists());
     fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn a_read_error_does_not_authorize_an_empty_replacement() {
+    let dir = temp_dir("read-failure");
+    let path = dir.join(STORE_FILE);
+    fs::create_dir(&path).unwrap();
+    let mut store = KvStore::load(path.clone());
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, b"original").unwrap();
+    assert!(store.set("a".into(), json!(1)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    fs::remove_dir_all(dir).unwrap();
   }
 
   #[test]

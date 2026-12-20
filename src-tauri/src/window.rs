@@ -328,6 +328,12 @@ pub fn build_main_window(
     })
     // Tracks the top-level URL instead of reading it back (see `TopUrl`).
     .on_page_load(move |window, payload| {
+      use crate::bridge::updater::{page_signal, PageSignal};
+      if payload.event() == tauri::webview::PageLoadEvent::Started {
+        page_signal(window.app_handle(), PageSignal::Started);
+      } else if is_app_url(payload.url(), port) {
+        page_signal(window.app_handle(), PageSignal::Loaded);
+      }
       if let Some(top) = window.try_state::<TopUrl>() {
         top.page_load(payload.url());
       }

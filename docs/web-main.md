@@ -18,6 +18,14 @@ check](../src-tauri/src/web_server/readiness.rs) waits for a response.
 The webview then opens the site. The [bridge](frames.md) supplies native
 features, including [browser wallet requests](wallet-forwarding.md).
 
+## Prepare logs for support
+
+Desktop limits each server or host log to 8 MiB. If startup fails, open
+**Prepare a log excerpt to share** and paste the relevant lines. Choose
+**Remove common personal details**. Review the result and remove any
+remaining account details or local paths. The editor works locally and leaves your
+original log unchanged.
+
 ## Review a website change
 
 Record the source revision and the digest of the assembled web bundle.

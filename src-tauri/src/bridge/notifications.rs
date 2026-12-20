@@ -247,6 +247,7 @@ pub fn toast_xml(title: &str, body: &str, launch: &str) -> String {
 
 pub struct NotificationState {
   shown: Mutex<Shown>,
+  pending: Mutex<HashSet<String>>,
   clicks: Mutex<Clicks>,
   badge: Mutex<u32>,
 }
@@ -255,6 +256,7 @@ pub struct NotificationState {
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   app.manage(NotificationState {
     shown: Mutex::new(Shown::default()),
+    pending: Mutex::default(),
     clicks: Mutex::new(Clicks::default()),
     badge: Mutex::new(0),
   });
@@ -291,20 +293,83 @@ pub fn notifications_show(
   navigation_context: Option<NavigationContext>,
 ) -> Result<(), String> {
   let ctx = navigation_context.unwrap_or_default();
-  let state = app.state::<NotificationState>();
+  let key = notification_key(&id, &ctx);
+  if key.len() > 512
+    || redirect_path.as_ref().is_some_and(|p| p.len() > 4096)
+    || [
+      &ctx.target_address,
+      &ctx.target_profile_handle,
+      &ctx.target_profile_id,
+    ]
+    .iter()
+    .any(|v| v.as_ref().is_some_and(|s| s.len() > 256))
   {
-    let mut shown = state
-      .shown
-      .lock()
-      .map_err(|_| "notifications unavailable")?;
-    if !shown.first_time(notification_key(&id, &ctx)) {
-      return Ok(());
-    }
+    return Err("Notification details are too long".into());
   }
+  let Some(delivery) = Delivery::reserve(&app, key)? else {
+    return Ok(());
+  };
   let title = truncate(title.as_deref().unwrap_or(""), MAX_TITLE_CHARS);
   let body = truncate(body.as_deref().unwrap_or(""), MAX_BODY_CHARS);
   let payload = navigate_payload(redirect_path.as_deref(), &ctx);
-  show_native(&app, &title, &body, payload)
+  show_native(&app, &title, &body, payload, delivery)
+}
+
+// Each queued request owns a slot until delivery. Dropping a failed request
+// releases its key, including when a notification worker exits.
+struct Delivery {
+  app: AppHandle,
+  key: String,
+}
+
+impl Delivery {
+  fn reserve(app: &AppHandle, key: String) -> Result<Option<Self>, String> {
+    let state = app.state::<NotificationState>();
+    let mut pending = state
+      .pending
+      .lock()
+      .map_err(|_| "notifications unavailable")?;
+    if pending.contains(&key)
+      || state
+        .shown
+        .lock()
+        .map_err(|_| "notifications unavailable")?
+        .keys
+        .contains(&key)
+    {
+      return Ok(None);
+    }
+    if pending.len() >= 32 {
+      return Err("Too many pending notifications".into());
+    }
+    pending.insert(key.clone());
+    Ok(Some(Self {
+      app: app.clone(),
+      key,
+    }))
+  }
+
+  fn delivered(&self) {
+    self
+      .app
+      .state::<NotificationState>()
+      .shown
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .first_time(self.key.clone());
+  }
+}
+
+impl Drop for Delivery {
+  fn drop(&mut self) {
+    self
+      .app
+      .state::<NotificationState>()
+      .pending
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .remove(&self.key);
+  }
 }
 
 /// PowerShell's AppUserModelID, for debug builds without an installer.
@@ -313,7 +378,13 @@ const POWERSHELL_APP_ID: &str =
   "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 #[cfg(windows)]
-fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Result<(), String> {
+fn show_native(
+  app: &AppHandle,
+  title: &str,
+  body: &str,
+  payload: Value,
+  delivery: Delivery,
+) -> Result<(), String> {
   use windows::core::HSTRING;
   use windows::Data::Xml::Dom::XmlDocument;
   use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -339,21 +410,35 @@ fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Resu
   let toast = ToastNotification::CreateToastNotification(&doc).map_err(fail)?;
   ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
     .and_then(|notifier| notifier.Show(&toast))
-    .map_err(fail)
+    .map_err(fail)?;
+  delivery.delivered();
+  Ok(())
 }
 
 #[cfg(target_os = "macos")]
-fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Result<(), String> {
+fn show_native(
+  app: &AppHandle,
+  title: &str,
+  body: &str,
+  payload: Value,
+  delivery: Delivery,
+) -> Result<(), String> {
   let click_app = app.clone();
   let (title, body) = (title.to_string(), body.to_string());
   // send() with wait_for_click blocks until the notification is clicked or
   // dismissed, so it runs on its own thread.
   std::thread::spawn(move || {
-    let response = mac_notification_sys::Notification::new()
-      .title(&title)
-      .message(&body)
-      .wait_for_click(true)
-      .send();
+    let send = || {
+      mac_notification_sys::Notification::new()
+        .title(&title)
+        .message(&body)
+        .wait_for_click(true)
+        .send()
+    };
+    let response = send().or_else(|_| send());
+    if response.is_ok() {
+      delivery.delivered();
+    }
     match response {
       Ok(mac_notification_sys::NotificationResponse::Click) => on_click(&click_app, payload),
       Ok(_) => {}
@@ -366,10 +451,17 @@ fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Resu
 }
 
 #[cfg(target_os = "linux")]
-fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Result<(), String> {
+fn show_native(
+  app: &AppHandle,
+  title: &str,
+  body: &str,
+  payload: Value,
+  delivery: Delivery,
+) -> Result<(), String> {
   linux::show(
     app,
     linux::Request {
+      delivery,
       title: title.to_string(),
       body: body.to_string(),
       payload,
@@ -406,6 +498,7 @@ mod linux {
   pub const KEEP: usize = 200;
 
   pub struct Request {
+    pub(super) delivery: super::Delivery,
     pub title: String,
     pub body: String,
     pub payload: Value,
@@ -480,8 +573,13 @@ mod linux {
     loop {
       loop {
         match rx.try_recv() {
-          Ok(request) => match notify(&conn, &app_name, &request) {
-            Ok(id) => remember(&shown, id, request.payload),
+          Ok(request) => match notify(&conn, &app_name, &request)
+            .or_else(|_| notify(&conn, &app_name, &request))
+          {
+            Ok(id) => {
+              request.delivery.delivered();
+              remember(&shown, id, request.payload)
+            }
             Err(err) => log_host(app, &format!("could not show notification: {err}")),
           },
           Err(TryRecvError::Empty) => break,
