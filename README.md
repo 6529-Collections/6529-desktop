@@ -26,7 +26,8 @@ of your choice and to [6529 AI](https://github.com/6529-Collections/6529-ai).
 Imagine your Wave is choosing an artist for its next commission. You
 discuss the submissions with other members in peer-to-peer chat. The
 conversation stays offchain. Desktop sends your vote to 6529 Chain through
-the gateway you choose. You can verify the result on your own computer.
+the gateway you choose. You can send work to an AI agent in the same
+Wave. You can verify the result on your own computer.
 
 ## What you can do today
 
