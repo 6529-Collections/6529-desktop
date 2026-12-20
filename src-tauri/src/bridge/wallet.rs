@@ -310,13 +310,14 @@ pub fn wallet_request_reopen<R: Runtime>(
 #[tauri::command]
 pub async fn wallet_request_status<R: Runtime>(
   app: AppHandle<R>,
+  acknowledged: Option<String>,
   webview: Webview<R>,
 ) -> Result<Value, String> {
   let f = require(&app, &webview)?;
   tauri::async_runtime::spawn_blocking(move || {
     let mut status = f.status();
     if status["pending"] == false {
-      if let Some(event) = super::auth::active_transaction(&app) {
+      if let Some(event) = super::auth::active_transaction(&app, acknowledged.as_deref()) {
         status["lastTransaction"] = event;
       }
     }

@@ -95,18 +95,29 @@ pub fn active_session_address<R: Runtime>(app: &AppHandle<R>) -> Option<String> 
 }
 
 pub(super) fn save_transaction<R: Runtime>(app: &AppHandle<R>, address: &str, event: Value) {
-  let saved = app
-    .try_state::<NativeAuthState>()
-    .and_then(|auth| auth.0.transaction(address, Some(event)).ok().flatten());
+  let saved = app.try_state::<NativeAuthState>().and_then(|auth| {
+    auth
+      .0
+      .transaction(address, profiles::Transaction::Save(event))
+      .ok()
+      .flatten()
+  });
   if saved.is_none() {
     crate::web_server::log_host(app, "wallet: could not save the transaction result");
   }
 }
 
-pub(super) fn active_transaction<R: Runtime>(app: &AppHandle<R>) -> Option<Value> {
+pub(super) fn active_transaction<R: Runtime>(
+  app: &AppHandle<R>,
+  acknowledged: Option<&str>,
+) -> Option<Value> {
   let auth = app.try_state::<NativeAuthState>()?;
   let active = auth.0.active_session_address()?;
-  let event = auth.0.transaction(&active, None).ok()??;
+  let operation = acknowledged.map_or(
+    profiles::Transaction::Read,
+    profiles::Transaction::Acknowledge,
+  );
+  let event = auth.0.transaction(&active, operation).ok()??;
   (auth.0.active_session_address().as_deref() == Some(active.as_str())).then_some(event)
 }
 

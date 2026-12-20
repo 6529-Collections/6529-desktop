@@ -10,6 +10,20 @@
 const walletStatusChannel = hostChannel("desktop-wallet-request");
 const walletLateChannel = hostChannel("desktop-wallet-late-transaction");
 
+const walletStatus = function (hash) {
+  return invoke("wallet_request_status", hash ? { acknowledged: hash } : {});
+};
+const acknowledgeTransaction = function (hash) {
+  if (!hash) return;
+  // The caller must get the response before we mark it delivered. A page
+  // that goes away before this turn can recover it on the next load.
+  setTimeout(function () {
+    walletStatus(hash).catch(function () {
+      console.warn("[6529 Desktop] Could not acknowledge the wallet result");
+    });
+  }, 0);
+};
+
 // Subscribe before reading the signed-in account's last transaction.
 let resultGeneration = 0;
 let lastReported;
@@ -29,7 +43,7 @@ var recoverWalletResult = function () {
       return;
     }
     const hash = event.transactionHash || event.value;
-    if (hash && hash !== lastReported) {
+    if (hash && !event.delivered && hash !== lastReported) {
       lastReported = hash;
       walletLateChannel.emit(event);
     }
@@ -47,6 +61,7 @@ const walletListen = function (channel, callback) {
       lastReported = payload.transactionHash || payload.value;
     }
     callback(payload);
+    if (channel === walletLateChannel) acknowledgeTransaction(lastReported);
     if (channel === walletStatusChannel && !payload.pending && recoverWhenIdle) {
       recoverWhenIdle = false;
       recoverWalletResult();
@@ -81,6 +96,7 @@ const desktopWallet = {
       function (response) {
         if (request && request.method === "eth_sendTransaction" && response) {
           lastReported = response.transactionHash || response.value;
+          acknowledgeTransaction(lastReported);
         }
         return response && typeof response === "object" ? response : walletFailure();
       },
@@ -115,10 +131,11 @@ const desktopWallet = {
   },
   /**
    * `{ pending: false }` or `{ pending: true, code, method, expiresAt }`,
-   * with an optional lastTransaction for the active profile when idle,\n   * or `verifying: true` while a returned transaction hash is checked.
+   * with an optional lastTransaction for the active profile when idle,
+   * or `verifying: true` while a returned transaction hash is checked.
    */
   status: function () {
-    return invoke("wallet_request_status");
+    return walletStatus();
   },
   /**
    * Calls `callback(status)` (shape as status()) when a request starts or

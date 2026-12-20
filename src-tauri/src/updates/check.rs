@@ -117,7 +117,10 @@ fn assess_with(
         });
       }
     }
-    Err(Nothing::NotNewer | Nothing::Unlisted) => {}
+    Err(Nothing::NotNewer) => {}
+    Err(Nothing::Unlisted) => {
+      return Err(Error::Invalid("The list omits this Desktop version".into()))
+    }
     Err(Nothing::StaleList) => return Err(Error::Stale(feed.published.clone())),
     Err(Nothing::NotAllowed(why)) => return Err(Error::Invalid(why)),
   }
@@ -219,7 +222,7 @@ mod tests {
     assert_eq!(offered(&feed, first, "stable"), None);
     // The current build must be listed. A missing file cannot select an older release.
     with_linux(&mut feed, first);
-    assert_eq!(offered(&feed, "0.0.9", "stable"), None);
+    assert!(assess_with(&feed, "0.0.9", "stable", NOW, true).is_err());
     assert_eq!(offered(&feed, first, "stable"), None);
     // With 0.2.0's AppImage listed, Linux hears of 0.2.0.
     with_linux(&mut feed, stable);

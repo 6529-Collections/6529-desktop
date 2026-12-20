@@ -559,7 +559,13 @@ impl Forwarder {
     // The site ignores late events while it displays a waiting request.
     self.host.status_changed(self.status());
     if self.host.active_session() != Some(tx.from) {
-      return BridgeResponse::fail(BridgeCode::Cancelled, "profile-changed");
+      // Reply only to the original request. Never send a late event to
+      // another profile or imply that the wallet cancelled a broadcast.
+      return BridgeResponse::Unconfirmed {
+        code: BridgeCode::Unverified,
+        reason: "profile-changed",
+        transaction_hash: format!("0x{}", crypto::hex(hash)),
+      };
     }
     if orphaned {
       self

@@ -36,17 +36,23 @@ pub struct KvStore {
 }
 
 impl KvStore {
-  /// Loads `path`, or starts empty if it does not exist. An unreadable or
-  /// corrupt file is moved aside to `<name>.corrupt` and the store starts
-  /// empty, so one bad write never blocks the app.
+  /// Keep separate copies of corrupt data. An I/O error leaves the store
+  /// read-only until the next successful load.
   pub fn load(path: PathBuf) -> Self {
     let mut read_failed = false;
     let data = match fs::read(&path) {
       Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, Value>>(&bytes) {
         Ok(map) => map,
         Err(_) => {
-          let backup = path.with_extension("json.corrupt");
-          read_failed = backup.exists() || fs::rename(&path, backup).is_err();
+          let mut backup = path.with_extension("json.corrupt");
+          if backup.exists() {
+            let suffix = std::time::SystemTime::now()
+              .duration_since(std::time::UNIX_EPOCH)
+              .unwrap_or_default()
+              .as_nanos();
+            backup = path.with_extension(format!("json.corrupt.{suffix}"));
+          }
+          read_failed = backup.try_exists().unwrap_or(true) || fs::rename(&path, backup).is_err();
           BTreeMap::new()
         }
       },
@@ -250,6 +256,14 @@ mod tests {
     let mut s = KvStore::load(path.clone());
     assert!(s.get("a").is_none());
     assert!(dir.join("store.json.corrupt").exists());
+    s.set("a".into(), json!(2)).unwrap();
+    fs::write(&path, b"second corrupt file").unwrap();
+    let mut s = KvStore::load(path.clone());
+    assert_eq!(
+      fs::read(dir.join("store.json.corrupt")).unwrap(),
+      b"{not json"
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     s.set("a".into(), json!(1)).unwrap();
     assert_eq!(KvStore::load(path).get("a"), Some(&json!(1)));
     fs::remove_dir_all(&dir).unwrap();

@@ -113,6 +113,8 @@ test("a transaction request passes through and its answers come back as sent", a
   const sent = loadBridge(() => Promise.resolve({ ok: true, value: hash }));
   assert.deepEqual(await sent.window.desktopWallet.request(tx), { ok: true, value: hash });
   assert.deepEqual(sent.invoked, [{ cmd: "wallet_request", args: { request: tx } }]);
+  await tick();
+  assert.deepEqual(sent.invoked[1], {cmd: "wallet_request_status", args: {acknowledged: hash}});
   const unverified = {
     ok: false,
     code: "unverified",
@@ -168,6 +170,16 @@ test("a reloaded page recovers a hash without sending a request", async () => {
   await tick();
   assert.deepEqual(received, [event]);
   assert.deepEqual(invoked.map((call) => call.cmd), ["wallet_request_status"]);
+});
+
+test("a delivered transaction stays available without another late notice", async () => {
+  const event = {ok: true, value: "0x" + "42".repeat(32), chainId: 1, delivered: true};
+  const {window} = loadBridge(async () => ({pending: false, lastTransaction: event}));
+  const received = [];
+  window.desktopWallet.onLateTransaction((result) => received.push(result));
+  await tick();
+  assert.deepEqual(received, []);
+  assert.deepEqual((await window.desktopWallet.status()).lastTransaction, event);
 });
 
 test("a page that reloads during verification reads the result when the host finishes", async () => {

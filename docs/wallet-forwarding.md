@@ -49,7 +49,8 @@ repeat a write to refresh the display.
 Desktop saves the latest transaction ID with the encrypted profile before
 checking it. A slow or unavailable lookup leaves the result unconfirmed.
 After a reload, the site can read `lastTransaction` from `status()` for the
-active account and show the transaction link. Check that ID on the network
+active account and show the transaction link. The bridge remembers when
+it delivered the result so a later reload can skip the notice. Check that ID on the network
 before deciding what to do next. Restoring the result sends no transaction.
 Removing the profile also removes its saved result.
 

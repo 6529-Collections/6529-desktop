@@ -435,16 +435,16 @@ fn a_newer_release_on_this_channel_is_announced() {
     v => panic!("{v:?}"),
   }
   assert_eq!(
-    assess(&feed, "0.2.0", "stable", NOW).unwrap(),
+    assess(&feed, SAMPLE_STABLE, "stable", NOW).unwrap(),
     Verdict::Current {
-      version: "0.2.0".into(),
+      version: SAMPLE_STABLE.into(),
       sequence: 5
     }
   );
-  // A build newer than every release (a development build) is current.
+  // A development build cannot infer its status from a list that omits it.
   assert!(matches!(
-    assess(&feed, "9.0.0", "test", NOW).unwrap(),
-    Verdict::Current { .. }
+    assess(&feed, "9.0.0", "test", NOW),
+    Err(Error::Invalid(_))
   ));
 }
 
@@ -477,7 +477,7 @@ fn a_stale_list_never_says_up_to_date() {
   let t = test_trust();
   // Signed 2026-08-01: more than 90 days before NOW.
   let (json, sig) = signed(5, "2026-08-01T00:00:00Z");
-  let o = decide(None, (&json, &sig), &t, "0.2.0", "stable", NOW);
+  let o = decide(None, (&json, &sig), &t, SAMPLE_STABLE, "stable", NOW);
   assert_eq!(
     o.verdict.unwrap_err(),
     Error::Stale("2026-08-01T00:00:00Z".into())
@@ -490,7 +490,7 @@ fn a_stale_list_never_says_up_to_date() {
   let published = NOW - STALE_AFTER_SECS + 60;
   assert!(published > super::time::parse_utc("2026-08-01T00:00:00Z").unwrap());
   let (json, sig) = signed(6, "2026-08-16T12:01:00Z");
-  let o = decide(None, (&json, &sig), &t, "0.2.0", "stable", NOW);
+  let o = decide(None, (&json, &sig), &t, SAMPLE_STABLE, "stable", NOW);
   assert!(
     matches!(o.verdict, Ok(Verdict::Current { .. })),
     "{:?}",
@@ -631,9 +631,13 @@ fn the_signing_tools_dry_run_verifies_under_the_test_key_only() {
   // A verified list still cannot offer a download to an unlisted build.
   let t = test_trust();
   let o = decide(None, (DRYRUN_LIST, DRYRUN_SIG), &t, "0.0.9", "test", NOW);
-  assert!(matches!(o.verdict, Ok(Verdict::Current { .. })));
+  assert!(matches!(o.verdict, Err(Error::Invalid(_))));
   let o = decide(None, (DRYRUN_LIST, DRYRUN_SIG), &t, "0.1.0", "test", NOW);
-  assert!(matches!(o.verdict, Ok(Verdict::Current { .. })));
+  if super::REHEARSAL {
+    assert!(matches!(o.verdict, Err(Error::Invalid(_))));
+  } else {
+    assert!(matches!(o.verdict, Ok(Verdict::Current { .. })));
+  }
 }
 
 // ---- What the page hears ----
@@ -656,9 +660,9 @@ fn a_newer_release_is_reported_with_where_to_get_it_and_nothing_to_download() {
   );
   assert_eq!(n.payload["urgent"], false);
   assert_eq!(n.payload["files"], serde_json::json!([]));
-  let n = notice(&decide(None, (&json, &sig), &t, "0.2.0", "stable", NOW).verdict);
+  let n = notice(&decide(None, (&json, &sig), &t, SAMPLE_STABLE, "stable", NOW).verdict);
   assert_eq!(n.event, NOT_AVAILABLE);
-  assert_eq!(n.payload["version"], "0.2.0");
+  assert_eq!(n.payload["version"], SAMPLE_STABLE);
   // Refused and stale lists: an error the page can tell apart.
   let other = sign_with(&OTHER_SECRET, DOMAIN, &json);
   let n = notice(&decide(None, (&json, &other), &t, SAMPLE_FIRST, "stable", NOW).verdict);
@@ -667,7 +671,7 @@ fn a_newer_release_is_reported_with_where_to_get_it_and_nothing_to_download() {
     (ERROR, Some("refused"))
   );
   let (old, old_sig) = signed(6, "2026-08-01T00:00:00Z");
-  let n = notice(&decide(None, (&old, &old_sig), &t, "0.2.0", "stable", NOW).verdict);
+  let n = notice(&decide(None, (&old, &old_sig), &t, SAMPLE_STABLE, "stable", NOW).verdict);
   assert_eq!(
     (n.event, n.payload["kind"].as_str()),
     (ERROR, Some("stale"))

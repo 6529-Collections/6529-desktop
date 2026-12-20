@@ -360,7 +360,11 @@ impl Updater<'_> {
   /// checked against the list held now (`feed`). `Ok(true)`: the way back
   /// started; the app must quit (Windows) or restart (macOS).
   pub fn at_start(&self, feed: Option<&Feed>, now: u64) -> Result<bool, String> {
-    self.apply.repair()?;
+    if let Err(error) = self.apply.repair() {
+      (self.log)(&format!(
+        "could not prepare the older recovery copy ({error})"
+      ));
+    }
     let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut s = self.load();
     let wb_path = s

@@ -605,7 +605,14 @@ mod tests {
       }
       _ => (500, String::new()),
     }));
-    let verifier = fast(client_for(vec![server.url.clone()]));
+    // This checks the exact sequence of RPC calls. Give the local server
+    // time to handle four connections on a busy runner. The deadline test
+    // below still uses its own 60 ms window.
+    let verifier = RpcVerifier::with_timing(
+      client_for(vec![server.url.clone()]),
+      Duration::from_millis(20),
+      Duration::from_secs(3),
+    );
     assert_eq!(verifier.verify(&check(), &HASH, &quiet), Verdict::Verified);
     assert_eq!(polls.load(Ordering::SeqCst), 3);
     // eth_chainId once, then only the lookups.

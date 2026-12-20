@@ -169,8 +169,15 @@ pub fn storage_key(backend: &str) -> String {
 pub struct ProfileStorage {
   file: PathBuf,
   secrets: Arc<dyn SecretStore>,
-  /// Electron's `failedRestores`, and the lock that serialises restore/save.
-  failed_restores: Mutex<HashSet<String>>,
+  /// Hold this lock from the first read through the atomic replacement in
+  /// restore, save and transaction. It also tracks failed restores.
+  file_lock: Mutex<HashSet<String>>,
+}
+
+pub enum Transaction<'a> {
+  Read,
+  Save(Value),
+  Acknowledge(&'a str),
 }
 
 impl ProfileStorage {
@@ -178,7 +185,7 @@ impl ProfileStorage {
     Self {
       file: data_dir.join(PROFILE_FILE),
       secrets,
-      failed_restores: Mutex::new(HashSet::new()),
+      file_lock: Mutex::new(HashSet::new()),
     }
   }
 
@@ -197,7 +204,7 @@ impl ProfileStorage {
   ) -> Result<DesktopProfileState, String> {
     let candidate = parse_state(current)?;
     let mut failed = self
-      .failed_restores
+      .file_lock
       .lock()
       .map_err(|_| "profile storage lock poisoned")?;
     match self.restore_snapshot(backend, &candidate, has_session) {
@@ -214,7 +221,7 @@ impl ProfileStorage {
 
   pub fn has_restore_failure(&self, backend: &str) -> bool {
     self
-      .failed_restores
+      .file_lock
       .lock()
       .map(|f| f.contains(backend))
       .unwrap_or(true)
@@ -228,7 +235,7 @@ impl ProfileStorage {
   ) -> Result<DesktopProfileState, String> {
     let state = parse_state(value)?;
     let failed = self
-      .failed_restores
+      .file_lock
       .lock()
       .map_err(|_| "profile storage lock poisoned")?;
     if failed.contains(backend) {
@@ -308,11 +315,18 @@ impl ProfileStorage {
     } else {
       let mut snapshot = state.to_value();
       // Only the host can add transaction records. Never import them from the page.
-      if let Some(cipher) = all
+      if let Some(entry) = all
         .get(&storage_key(backend))
-        .and_then(|entry| entry["cipherTextBase64"].as_str())
+        .filter(|v| !v.is_null() && !is_empty_marker(v))
       {
+        let cipher = entry
+          .as_object()
+          .filter(|s| is_version_one(s.get("version")))
+          .and_then(|s| s.get("cipherTextBase64"))
+          .and_then(Value::as_str)
+          .ok_or("Invalid encrypted Desktop profile state")?;
         let old = self.open_snapshot(backend, cipher)?;
+        parse_state(&old)?;
         if let Some(mut records) = old["transactions"].as_object().cloned() {
           records.retain(|address, _| state.accounts.iter().any(|a| a.address == *address));
           snapshot["transactions"] = Value::Object(records);
@@ -343,10 +357,10 @@ impl ProfileStorage {
     &self,
     backend: &str,
     address: &str,
-    event: Option<Value>,
+    operation: Transaction<'_>,
   ) -> Result<Option<Value>, String> {
     let failed = self
-      .failed_restores
+      .file_lock
       .lock()
       .map_err(|_| "profile storage lock poisoned")?;
     if failed.contains(backend) {
@@ -368,14 +382,26 @@ impl ProfileStorage {
     {
       return Ok(None);
     }
-    if let Some(event) = event {
-      snapshot["transactions"][&address] = event;
-      entry["cipherTextBase64"] = json!(self.encrypt(backend, &snapshot.to_string())?);
-      let saved = snapshot["transactions"][&address].clone();
-      write_atomic(&self.file, &Value::Object(all))?;
-      return Ok(Some(saved));
+    match operation {
+      Transaction::Read => return Ok(snapshot["transactions"].get(&address).cloned()),
+      Transaction::Save(event) => snapshot["transactions"][&address] = event,
+      Transaction::Acknowledge(hash) => {
+        let Some(event) = snapshot["transactions"].get_mut(&address) else {
+          return Ok(None);
+        };
+        if event["value"] != hash && event["transactionHash"] != hash {
+          return Ok(None);
+        }
+        if event["delivered"] == true {
+          return Ok(Some(event.clone()));
+        }
+        event["delivered"] = Value::Bool(true);
+      }
     }
-    Ok(snapshot["transactions"].get(&address).cloned())
+    entry["cipherTextBase64"] = json!(self.encrypt(backend, &snapshot.to_string())?);
+    let saved = snapshot["transactions"][&address].clone();
+    write_atomic(&self.file, &Value::Object(all))?;
+    Ok(Some(saved))
   }
 
   fn read_file(&self) -> Result<Map<String, Value>, String> {
@@ -678,7 +704,7 @@ mod tests {
     storage.save(BACKEND, &both, &|_| true).unwrap();
     let event = json!({"chainId":1,"transactionHash":"private-example-hash","ok":false});
     storage
-      .transaction(BACKEND, A, Some(event.clone()))
+      .transaction(BACKEND, A, Transaction::Save(event.clone()))
       .unwrap();
     assert!(!fs::read_to_string(storage.file())
       .unwrap()
@@ -686,8 +712,27 @@ mod tests {
     let reopened = ProfileStorage::new(&dir, keys);
     let restored = reopened.restore(BACKEND, &both, &|_| true).unwrap();
     assert!(restored.to_value().get("transactions").is_none());
-    assert_eq!(reopened.transaction(BACKEND, B, None).unwrap(), None);
-    assert_eq!(reopened.transaction(BACKEND, A, None).unwrap(), Some(event));
+    assert_eq!(
+      reopened.transaction(BACKEND, B, Transaction::Read).unwrap(),
+      None
+    );
+    assert_eq!(
+      reopened.transaction(BACKEND, A, Transaction::Read).unwrap(),
+      Some(event)
+    );
+    assert!(reopened
+      .transaction(BACKEND, A, Transaction::Acknowledge("older"))
+      .unwrap()
+      .is_none());
+    reopened
+      .transaction(BACKEND, A, Transaction::Acknowledge("private-example-hash"))
+      .unwrap();
+    let record = reopened
+      .transaction(BACKEND, A, Transaction::Read)
+      .unwrap()
+      .unwrap();
+    assert_eq!(record["delivered"], true);
+    assert_eq!(record["transactionHash"], "private-example-hash");
     reopened
       .save(
         BACKEND,
@@ -696,7 +741,43 @@ mod tests {
       )
       .unwrap();
     reopened.save(BACKEND, &both, &|_| true).unwrap();
-    assert_eq!(reopened.transaction(BACKEND, A, None).unwrap(), None);
+    assert_eq!(
+      reopened.transaction(BACKEND, A, Transaction::Read).unwrap(),
+      None
+    );
+    let _ = fs::remove_dir_all(dir);
+  }
+
+  #[test]
+  fn a_concurrent_result_cannot_restore_a_removed_profile() {
+    let dir = temp_dir("tx-remove");
+    let storage = ProfileStorage::new(&dir, Arc::new(MemoryStore::new()));
+    let both = state(json!([account(A, false), account(B, true)]), json!(A));
+    let remaining = state(json!([account(B, true)]), json!(B));
+    storage.save(BACKEND, &both, &|_| true).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|threads| {
+      let result = threads.spawn(|| {
+        barrier.wait();
+        storage
+          .transaction(
+            BACKEND,
+            A,
+            Transaction::Save(json!({"ok":true,"value":"old"})),
+          )
+          .unwrap()
+      });
+      storage
+        .save(BACKEND, &remaining, &|_| {
+          barrier.wait();
+          true
+        })
+        .unwrap();
+      assert!(result.join().unwrap().is_none());
+    });
+    let restored = storage.restore(BACKEND, &both, &|_| true).unwrap();
+    assert_eq!(restored.accounts.len(), 1);
+    assert_eq!(restored.active_address.as_deref(), Some(B));
     let _ = fs::remove_dir_all(dir);
   }
 
@@ -706,6 +787,10 @@ mod tests {
     let storage = ProfileStorage::new(&dir, Arc::new(MemoryStore::new()));
     let current = state(json!([account(A, false)]), json!(A));
     storage.save(BACKEND, &current, &|_| true).unwrap();
+    let damaged = json!({(storage_key(BACKEND)): {"version":1,"unexpected":1}}).to_string();
+    fs::write(storage.file(), &damaged).unwrap();
+    assert!(storage.save(BACKEND, &current, &|_| true).is_err());
+    assert_eq!(fs::read_to_string(storage.file()).unwrap(), damaged);
     fs::write(storage.file(), b"{broken").unwrap();
     assert!(storage.save(BACKEND, &current, &|_| true).is_err());
     assert_eq!(fs::read(storage.file()).unwrap(), b"{broken");

@@ -411,8 +411,16 @@ impl NativeAuth {
     Ok(())
   }
 
-  pub fn transaction(&self, address: &str, event: Option<Value>) -> AuthResult<Option<Value>> {
-    Ok(self.profiles.transaction(self.backend()?, address, event)?)
+  pub fn transaction(
+    &self,
+    address: &str,
+    operation: super::profiles::Transaction<'_>,
+  ) -> AuthResult<Option<Value>> {
+    Ok(
+      self
+        .profiles
+        .transaction(self.backend()?, address, operation)?,
+    )
   }
 
   /// The caller still checks the session before sending a wallet request.

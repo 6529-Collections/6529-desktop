@@ -266,13 +266,15 @@ impl Apply for MacSwap {
     }
     let app = Self::installed()?;
     let incoming = self.incoming(&app);
-    if incoming.try_exists().map_err(|e| e.to_string())? {
-      let previous = self.previous(&app);
-      let version = Self::version_of(&incoming).ok_or("Could not identify the staged app")?;
-      super::osverify::macos::check_app(&incoming, &version)?;
-      if previous.try_exists().map_err(|e| e.to_string())? {
-        return Err("Two recovery copies remain. Keep both and reinstall Desktop manually.".into());
-      }
+    // A partial legacy copy never blocks a start or a new install. Its path
+    // is retired. Keep it untouched if we cannot identify it or if the
+    // previous slot is already occupied.
+    let previous = self.previous(&app);
+    if incoming.try_exists().map_err(|e| e.to_string())?
+      && !previous.try_exists().map_err(|e| e.to_string())?
+      && Self::version_of(&incoming)
+        .is_some_and(|v| super::osverify::macos::check_app(&incoming, &v).is_ok())
+    {
       std::fs::rename(&incoming, &previous).map_err(|e| e.to_string())?;
     }
     Ok(())
