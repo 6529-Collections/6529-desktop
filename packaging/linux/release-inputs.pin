@@ -1,0 +1,16 @@
+# Inputs the Linux release job (.github/workflows/linux.yml, `release`)
+# accepts, pinned in a reviewed file (as packaging/windows/release-build.ps1
+# pins its web zip). The job refuses anything else.
+#
+# engine_src_sha256: SHA-256 of the plain tar that
+#   git -c core.autocrlf=false archive --format=tar <engine_commit>
+# writes from a 6529-Collections/6529-client checkout (the repository's
+# .gitattributes make it the same on every machine). engine_commit must be
+# the commit in engine/ENGINE.pin.
+engine_commit=4d2198cd53d01354c675010de4610d49d34142b1
+engine_src_sha256=8d3f586381da062c2116eb381233546b8b7681a6300d3fbc693d111a32011fa0
+#
+# web_zip_sha256: SHA-256 of the web-<10 hex>.zip of the `Web bundle` run
+# the release is built from (the run's SHA256SUMS line). Empty: the release
+# job refuses to build until the release commit sets it.
+web_zip_sha256=24f6fca6f951a92759edd54a465503d14b9c6780499b7b5cac78778a025f8b08

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Opts in to the integrated title bar (docs/titlebar.md). -->
+<meta name="6529-desktop-titlebar" content="1">
+<title>Title bar self-test</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #131316; color: #e6e6ea; font: 14px system-ui; }
+  .strip { position: fixed; inset: 0 0 auto 0; height: var(--desktop-titlebar-height, 34px); box-sizing: border-box;
+    padding: 0 calc(var(--desktop-titlebar-inset-right, 0px) + 10px) 0 calc(var(--desktop-titlebar-inset-left, 0px) + 10px);
+    display: flex; align-items: center; gap: 8px; background: var(--desktop-titlebar-background, #000);
+    border-bottom: 1px solid rgba(55, 55, 62, 0.95); -webkit-app-region: drag; user-select: none; cursor: default; }
+  .strip button { -webkit-app-region: no-drag; }
+  html[data-desktop-titlebar="native"] .strip { display: none; }
+  main { padding: calc(var(--desktop-titlebar-height, 0px) + 1.5rem) 1.5rem 1.5rem; }
+</style>
+</head>
+<body>
+<div class="strip" data-desktop-drag-region role="group" aria-label="Window title">
+  <button id="strip-button" type="button">Strip button</button><span>Title bar self-test</span>
+</div>
+<main>
+<h1>Title bar opt-in</h1>
+<p>This page carries <code>&lt;meta name="6529-desktop-titlebar" content="1"&gt;</code>, so the window
+switches to the integrated title bar. The plain fake-web index page has no meta: ordinary title bar.</p>
+<pre id="state"></pre>
+<p id="selftest-result"></p>
+</main>
+<script>
+  const show = () => {
+    const c = window.__6529DesktopWindowChrome;
+    const s = c ? c.get() : null;
+    document.getElementById("state").textContent = JSON.stringify(s, null, 2);
+    return s;
+  };
+  if (window.__6529DesktopWindowChrome) window.__6529DesktopWindowChrome.subscribe(show);
+  setTimeout(() => {
+    const s = show();
+    document.getElementById("selftest-result").textContent =
+      "titlebar selftest: " + JSON.stringify({ style: s && s.style, height: s && s.height, insets: s && s.insets,
+        attr: document.documentElement.getAttribute("data-desktop-titlebar") });
+  }, 2500);
+</script>
+</body>
+</html>

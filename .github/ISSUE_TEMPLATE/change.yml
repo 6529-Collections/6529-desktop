@@ -1,0 +1,15 @@
+name: Suggest a change
+description: Propose a change to 6529 Desktop.
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What do you want to do with Desktop?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: How would you check that the change works?
+    validations:
+      required: true

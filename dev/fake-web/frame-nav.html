@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frame that navigates</title></head>
+<body style="background:#1d1d22;color:#e6e6ea;font:12px system-ui">
+<p>navigating this frame to https://example.org/ …</p>
+<script>
+// A sub-frame navigation to another origin after load, like a link clicked
+// inside embedded content. It must stay in the frame (frames.html).
+setTimeout(function () { location.href = "https://example.org/"; }, 300);
+</script>
+</body>
+</html>

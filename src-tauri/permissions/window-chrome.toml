@@ -1,0 +1,10 @@
+# OWNER: titlebar. The title strip's drag and double-click on macOS and Linux
+# (window_chrome/mod.rs). On Windows WebView2's app-region handles both.
+[[set]]
+identifier = "window-chrome"
+description = "Drag the window by the page's title strip, apply the system's title-bar double-click action, and ask the host to read the page's title-bar opt-in (the host reads it from the main frame)."
+permissions = [
+  "allow-window-chrome-start-drag",
+  "allow-window-chrome-title-bar-double-click",
+  "allow-window-chrome-page-ready",
+]

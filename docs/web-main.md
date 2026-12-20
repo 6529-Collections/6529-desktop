@@ -1,0 +1,29 @@
+# The bundled website
+
+Desktop ships a specific build of the
+[6529 frontend](https://github.com/6529-Collections/6529seize-frontend).
+The installed app serves that copy locally. A website deployment changes
+what a browser loads from 6529.io. Desktop gets new website code through
+a new app bundle.
+
+## From a frontend commit to a running page
+
+[The website build](../web/build-web-main.sh) takes a frontend revision
+and produces a Next.js standalone server. [The assembly script](../web/assemble-web-main.cjs)
+collects the server, static files and runtime dependencies. [The entry
+point](../web/server.js) starts the server with the host’s port settings.
+
+The host starts the server before loading the app origin. A [readiness
+check](../src-tauri/src/web_server/readiness.rs) waits for a response.
+The webview then opens the site. The [bridge](frames.md) supplies native
+features, including [browser wallet requests](wallet-forwarding.md).
+
+## Review a website change
+
+Record the source revision and the digest of the assembled web bundle.
+Check the page in an actual Desktop build. For a network operation, check
+that the affected views refresh when a block completes and agree with
+the replacement if the network changes that block.
+
+[The web tests](../web/README.md) check assembly inputs and the local
+server. [The parity suite](parity.md) compares rendered pages.

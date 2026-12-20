@@ -1,0 +1,20 @@
+# OWNER: bridge-misc. Grant your lane's commands here, as "allow-<command-name-with-dashes>".
+# Every command must also be listed in build.rs (APP_COMMANDS) and lib.rs (generate_handler!).
+[[set]]
+identifier = "bridge-misc"
+description = "Commands of the bridge-misc lane."
+permissions = [
+  "allow-store-get",
+  "allow-store-set",
+  "allow-store-remove",
+  "allow-app-get-info",
+  "allow-app-open-external",
+  "allow-notifications-show",
+  "allow-notifications-set-badge",
+  "allow-updater-check",
+  "allow-updater-download",
+  "allow-updater-install",
+  "allow-updater-state",
+  "allow-updater-set-settings",
+  "allow-updater-set-busy",
+]

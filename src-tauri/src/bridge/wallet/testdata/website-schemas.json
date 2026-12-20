@@ -1,0 +1,383 @@
+{
+  "DESKTOP_GRANT_ORIGIN": "6529 Desktop",
+  "grant": {
+    "primaryType": "MlsDeviceGrant",
+    "v1": {
+      "domain": {
+        "name": "6529 Encrypted Messages",
+        "version": "1",
+        "salt": "0x4887f15a22b96f574a9f835b87e01e293dc7587acbfc13b5f224b89cd2d8c8aa"
+      },
+      "types": {
+        "MlsDeviceGrant": [
+          {
+            "name": "statement",
+            "type": "string"
+          },
+          {
+            "name": "wallet",
+            "type": "address"
+          },
+          {
+            "name": "deviceKey",
+            "type": "bytes32"
+          },
+          {
+            "name": "ciphersuite",
+            "type": "uint16"
+          },
+          {
+            "name": "issuedAt",
+            "type": "uint64"
+          },
+          {
+            "name": "expiresAt",
+            "type": "uint64"
+          },
+          {
+            "name": "origin",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "v2": {
+      "domain": {
+        "name": "6529 Encrypted Messages",
+        "version": "2",
+        "salt": "0x4887f15a22b96f574a9f835b87e01e293dc7587acbfc13b5f224b89cd2d8c8aa"
+      },
+      "types": {
+        "MlsDeviceGrant": [
+          {
+            "name": "statement",
+            "type": "string"
+          },
+          {
+            "name": "wallet",
+            "type": "address"
+          },
+          {
+            "name": "deviceKey",
+            "type": "bytes32"
+          },
+          {
+            "name": "ciphersuites",
+            "type": "uint16[]"
+          },
+          {
+            "name": "issuedAt",
+            "type": "uint64"
+          },
+          {
+            "name": "expiresAt",
+            "type": "uint64"
+          },
+          {
+            "name": "origin",
+            "type": "string"
+          }
+        ]
+      }
+    }
+  },
+  "appGrant": {
+    "primaryType": "DeviceGrant",
+    "v1": {
+      "domain": {
+        "name": "6529 Device Grant",
+        "version": "1",
+        "salt": "0x4887f15a22b96f574a9f835b87e01e293dc7587acbfc13b5f224b89cd2d8c8aa"
+      },
+      "types": {
+        "DeviceGrant": [
+          {
+            "name": "statement",
+            "type": "string"
+          },
+          {
+            "name": "wallet",
+            "type": "address"
+          },
+          {
+            "name": "deviceKey",
+            "type": "bytes32"
+          },
+          {
+            "name": "scopes",
+            "type": "string"
+          },
+          {
+            "name": "mlsDeviceKey",
+            "type": "bytes32"
+          },
+          {
+            "name": "ciphersuite",
+            "type": "uint16"
+          },
+          {
+            "name": "issuedAt",
+            "type": "uint64"
+          },
+          {
+            "name": "expiresAt",
+            "type": "uint64"
+          },
+          {
+            "name": "origin",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "v2": {
+      "domain": {
+        "name": "6529 Device Grant",
+        "version": "2",
+        "salt": "0x4887f15a22b96f574a9f835b87e01e293dc7587acbfc13b5f224b89cd2d8c8aa"
+      },
+      "types": {
+        "DeviceGrant": [
+          {
+            "name": "statement",
+            "type": "string"
+          },
+          {
+            "name": "wallet",
+            "type": "address"
+          },
+          {
+            "name": "deviceKey",
+            "type": "bytes32"
+          },
+          {
+            "name": "scopes",
+            "type": "string"
+          },
+          {
+            "name": "mlsDeviceKey",
+            "type": "bytes32"
+          },
+          {
+            "name": "ciphersuites",
+            "type": "uint16[]"
+          },
+          {
+            "name": "issuedAt",
+            "type": "uint64"
+          },
+          {
+            "name": "expiresAt",
+            "type": "uint64"
+          },
+          {
+            "name": "origin",
+            "type": "string"
+          }
+        ]
+      }
+    }
+  },
+  "memes": {
+    "primaryType": "MemeCardSubmission",
+    "domain": {
+      "name": "The Memes",
+      "version": "1",
+      "chainId": 1
+    },
+    "types": {
+      "EIP712Domain": [
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "version",
+          "type": "string"
+        },
+        {
+          "name": "chainId",
+          "type": "uint256"
+        }
+      ],
+      "MemeCardSubmission": [
+        {
+          "name": "Action",
+          "type": "string"
+        },
+        {
+          "name": "Artwork",
+          "type": "string"
+        },
+        {
+          "name": "Destination",
+          "type": "string"
+        },
+        {
+          "name": "Agreement",
+          "type": "string"
+        },
+        {
+          "name": "Notice",
+          "type": "string"
+        },
+        {
+          "name": "ExpiresAt",
+          "type": "string"
+        },
+        {
+          "name": "Verification",
+          "type": "SubmissionVerification"
+        }
+      ],
+      "SubmissionVerification": [
+        {
+          "name": "Wallet",
+          "type": "address"
+        },
+        {
+          "name": "WaveId",
+          "type": "string"
+        },
+        {
+          "name": "Audience",
+          "type": "string"
+        },
+        {
+          "name": "Origin",
+          "type": "string"
+        },
+        {
+          "name": "IssuedAt",
+          "type": "string"
+        },
+        {
+          "name": "Nonce",
+          "type": "string"
+        },
+        {
+          "name": "PayloadHash",
+          "type": "bytes32"
+        },
+        {
+          "name": "TermsHash",
+          "type": "bytes32"
+        }
+      ]
+    }
+  },
+  "profileCms": {
+    "primaryType": "ProfileCmsPublish",
+    "name": "6529 Profile CMS",
+    "version": "1",
+    "types": {
+      "ProfileCmsPublish": [
+        {
+          "name": "action",
+          "type": "string"
+        },
+        {
+          "name": "profileId",
+          "type": "string"
+        },
+        {
+          "name": "handle",
+          "type": "string"
+        },
+        {
+          "name": "packageId",
+          "type": "string"
+        },
+        {
+          "name": "version",
+          "type": "uint256"
+        },
+        {
+          "name": "draftId",
+          "type": "string"
+        },
+        {
+          "name": "payloadHash",
+          "type": "string"
+        },
+        {
+          "name": "packageHash",
+          "type": "string"
+        },
+        {
+          "name": "primaryPath",
+          "type": "string"
+        },
+        {
+          "name": "storageProvider",
+          "type": "string"
+        },
+        {
+          "name": "storageUri",
+          "type": "string"
+        },
+        {
+          "name": "storageContentHash",
+          "type": "string"
+        },
+        {
+          "name": "deadline",
+          "type": "uint256"
+        }
+      ]
+    }
+  },
+  "pqEnrolment": {
+    "primaryType": "PqEnrolment",
+    "domain": {
+      "name": "6529 Network",
+      "version": "1",
+      "salt": "0x4887f15a22b96f574a9f835b87e01e293dc7587acbfc13b5f224b89cd2d8c8aa"
+    },
+    "types": {
+      "PqEnrolment": [
+        {
+          "name": "statement",
+          "type": "string"
+        },
+        {
+          "name": "wallet",
+          "type": "address"
+        },
+        {
+          "name": "profile",
+          "type": "string"
+        },
+        {
+          "name": "keyType",
+          "type": "uint8"
+        },
+        {
+          "name": "rootKeyHash",
+          "type": "bytes32"
+        },
+        {
+          "name": "controlKeyHash",
+          "type": "bytes32"
+        },
+        {
+          "name": "previousRootKeyHash",
+          "type": "bytes32"
+        },
+        {
+          "name": "deviceSet",
+          "type": "bytes32"
+        },
+        {
+          "name": "nonce",
+          "type": "bytes32"
+        },
+        {
+          "name": "issuedAt",
+          "type": "uint64"
+        }
+      ]
+    },
+    "statement": "Protect my 6529 encrypted chats with post-quantum keys. From now on a new device joins my chats only when one of my devices, or my recovery code, approves it."
+  }
+}

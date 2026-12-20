@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>links self-test</title>
+<style>body{background:#131316;color:#ddd;font:14px system-ui;padding:16px}a{color:#8cf}</style></head>
+<body>
+<h1>target=_blank links</h1>
+<p>A same-origin <code>target=_blank</code> link must load in the main window (never a second
+window, never nothing). External ones must open in the system browser. Click them by hand, with
+the DevTools protocol (<code>node dev/inspect/cdp.mjs --user-click "#same-blank"</code>), or start
+the app with <code>DESKTOP_SELFTEST_PAGE=/links.html?auto=1</code>: the page then clicks the
+same-origin link itself and the landing page reports the result.</p>
+<p><a id="same-blank" href="/links.html?landed=1" target="_blank">same origin, target=_blank</a> |
+<a id="ext-blank" href="https://github.com/6529-Collections" target="_blank">external, target=_blank</a> |
+<a id="same" href="/links.html?landed=plain">same origin, plain</a></p>
+<p id="selftest-result"></p>
+<script>
+const q = new URLSearchParams(location.search);
+const result = document.getElementById("selftest-result");
+if (q.get("landed") === "1") {
+  // Reached through the target=_blank link, in the main window.
+  result.textContent = "links selftest: PASS same-origin target=_blank loaded in the main window";
+} else if (q.get("real") === "1") {
+  // A real click (packaging/linux/test-appimage.sh: xdotool on a virtual
+  // display): the link fills the window, the server is told the page is
+  // ready, and the click comes from outside. Script clicks do not count as
+  // a person's on WebKitGTK, which then opens no window for them.
+  const link = document.getElementById("same-blank");
+  link.style.cssText = "position:fixed;inset:0;display:block;font-size:3rem;background:#223;z-index:9";
+  fetch("/__selftest-ready?page=links");
+  setTimeout(() => {
+    result.textContent = "links selftest: FAIL a real click on the same-origin target=_blank link did not load it";
+  }, 40000);
+} else if (q.get("auto") === "1") {
+  // Script click; the host's on_new_window must load it here. If it does
+  // not, the page stays and reports after a few seconds.
+  setTimeout(() => document.getElementById("same-blank").click(), 500);
+  setTimeout(() => {
+    result.textContent = "links selftest: FAIL the same-origin target=_blank link did not load";
+  }, 8000);
+}
+</script>
+</body></html>

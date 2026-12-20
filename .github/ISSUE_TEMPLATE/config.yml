@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security issue privately
+    url: https://github.com/6529-Collections/6529-desktop/security/advisories/new
+    about: Use the reporting form or the direct message route in SECURITY.md.

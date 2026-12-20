@@ -1,0 +1,12 @@
+# OWNER: wallet-forwarding. Grant your lane's commands here, as "allow-<command-name-with-dashes>".
+# Every command must also be listed in build.rs (APP_COMMANDS) and lib.rs (generate_handler!).
+[[set]]
+identifier = "wallet"
+description = "Commands of the wallet-forwarding lane (window.desktopWallet)."
+permissions = [
+  "allow-wallet-request",
+  "allow-wallet-request-cancel",
+  "allow-wallet-request-reopen",
+  "allow-wallet-request-status",
+  "allow-wallet-capabilities",
+]
