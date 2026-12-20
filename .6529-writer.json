@@ -1,0 +1,27 @@
+{
+  "writer": "0.10.2",
+  "default_voice": "technical",
+  "voices": {
+    "AGENTS.md": "developer",
+    "CONTRIBUTING.md": "developer",
+    "REVIEWING.md": "developer",
+    ".github/**": "developer",
+    "dev/**": "developer",
+    "src-tauri/**": "developer",
+    "tests/**": "developer",
+    "web/**": "developer"
+  },
+  "include": ["**/*.md"],
+  "frozen": {
+    "CLAUDE.md": "This file imports AGENTS.md.",
+    ".claude/skills/": "The Writer instructions come from the pinned release.",
+    "node_modules/": "Third-party packages retain their upstream text."
+  },
+  "false_claims": [
+    {
+      "claim": "Windows first, macOS next|Nothing is released, published or shown to users|Not released yet",
+      "why": "6529 Desktop has release candidates for Windows, macOS and Linux."
+    }
+  ],
+  "raise": ["false-claim"]
+}

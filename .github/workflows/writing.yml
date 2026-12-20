@@ -1,0 +1,19 @@
+name: Writing
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  writing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: 6529-Collections/6529-writer@c4367d585cea663be630b97356a8654455a3b3ab # v0.10.2
+        with:
+          mode: all

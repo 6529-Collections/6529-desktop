@@ -1,0 +1,207 @@
+name: macOS Intel
+# Test native and cross-compiled Intel builds.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/macos-intel.yml
+      - engine/**
+      - packaging/build-macos.sh
+      - packaging/lib.sh
+      - packaging/macos/**
+      - packaging/node.pin
+      - packaging/release-signed.sh
+      - packaging/sharp-platform.sh
+      - packaging/sharp.pin
+      - packaging/signing/**
+      - packaging/test-release-assembly.sh
+      - rust-toolchain.toml
+      - src-tauri/Cargo.lock
+      - src-tauri/Cargo.toml
+      - src-tauri/src/updates/auto/**
+      - src-tauri/tauri.conf.json
+  schedule:
+    # Mondays 05:17 UTC; scheduled runs use the default branch's copy.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-intel-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # As checks.yml: AWS-LC from its own C sources with cc, never CMake or a
+  # system copy.
+  AWS_LC_SYS_CMAKE_BUILDER: "0"
+  AWS_LC_SYS_USE_SYSTEM: "0"
+  CARGO_TERM_COLOR: never
+jobs:
+  intel:
+    name: Intel Mac (x86_64)
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep source line endings stable
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: This runner is an Intel Mac, not Rosetta
+        run: |
+          uname -m; sysctl -n machdep.cpu.brand_string; sw_vers
+          [ "$(uname -m)" = x86_64 ] || { echo "::error::not an x86_64 runner"; exit 1; }
+          [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 0 ] || { echo "::error::running under Rosetta"; exit 1; }
+      - name: The release's macOS files (release-signed.sh assembly, macho.py)
+        run: |
+          bash packaging/test-release-assembly.sh
+          python3 -I packaging/macos/macho.py self-test
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+      - name: clippy and tests on x86_64 (default, update-feed, auto-install)
+        working-directory: src-tauri
+        run: |
+          rustc -vV | grep -x 'host: x86_64-apple-darwin'
+          cargo clippy --all-targets -- -D warnings
+          cargo test --all-targets
+          for features in update-feed auto-install; do
+            cargo clippy --all-targets --features "$features" -- -D warnings
+            cargo test --all-targets --features "$features"
+          done
+          # The update policy names this build's platform (Intel: the universal image).
+          cargo test --lib --features auto-install every_mac_build_has_a_platform -- --nocapture 2>&1 | tee "$RUNNER_TEMP/platform.txt"
+          grep -q '1 passed' "$RUNNER_TEMP/platform.txt"
+          # The rehearsal build (as checks.yml) and the dev DMG's selftest build.
+          for features in rehearsal selftest; do
+            cargo clippy --all-targets --features "$features" -- -D warnings
+          done
+      - name: Node (pinned) for x86_64, and the universal node
+        run: |
+          . packaging/lib.sh
+          cache="$RUNNER_TEMP/cache"
+          x64="$(fetch_node darwin-x64 "$cache")"
+          arm64="$(fetch_node darwin-arm64 "$cache")"
+          check_node "$x64"
+          uni="$RUNNER_TEMP/node-universal/bin/node"
+          mkdir -p "$(dirname "$uni")"
+          lipo -create -output "$uni" "$arm64" "$x64"
+          lipo "$uni" -verify_arch arm64 x86_64
+          check_node "$uni"
+          node_arch="$("$uni" -p process.arch)"
+          [ "$node_arch" = x64 ] || { echo "::error::the universal node ran as $node_arch"; exit 1; }
+          # packaging/macos/macho.py (build-macos.sh's minimum-macOS check)
+          # against otool on the real universal node. awk reads to the end
+          # (no exit), so otool never writes into a closed pipe.
+          python3 -I packaging/macos/macho.py check "$RUNNER_TEMP/node-universal" 13.5 | tee "$RUNNER_TEMP/macho.txt"
+          for cpu in arm64 x86_64; do
+            m="$(otool -arch "$cpu" -l "$uni" | awk '!d && /LC_BUILD_VERSION/ { f = 1 } !d && f && $1 == "minos" { print $2; d = 1 }')"
+            echo "otool: node $cpu needs macOS $m"
+            # macho.py prints each slice as <cpu>=<minimum>.
+            # 13.5 must match 13.5 or 13.5.0, never 13.50.0: dots made literal.
+            m_re="$(printf '%s' "$m" | sed 's/[.]/[.]/g')"
+            if [ -z "$m" ] || ! grep -Eq "[ ,]${cpu}=${m_re}([.]0)*[, ]" "$RUNNER_TEMP/macho.txt"; then
+              echo "::error::macho.py and otool disagree on node's $cpu minimum ($m)"; exit 1
+            fi
+          done
+          echo "NODE_UNIVERSAL=$uni" >> "$GITHUB_ENV"
+      - name: sharp for both CPUs (packaging/sharp-platform.sh), loaded as x86_64
+        run: |
+          # A minimal website-layout bundle: sharp's JavaScript at the pinned
+          # version, without its native packages (the script adds them).
+          web="$RUNNER_TEMP/web"
+          mkdir -p "$web/node_modules/@img"
+          sharp_version="$(sed -n 's/^sharp=//p' packaging/sharp.pin)"
+          (cd "$web" && npm install --no-save --no-audit --no-fund --ignore-scripts --omit=optional "sharp@$sharp_version")
+          WEB_LAYOUT=website bash packaging/sharp-platform.sh "$web" darwin-arm64,darwin-x64 "$NODE_UNIVERSAL" "$RUNNER_TEMP/cache" \
+            | tee "$RUNNER_TEMP/sharp.txt"
+          grep -q 'works on darwin-x64' "$RUNNER_TEMP/sharp.txt"
+          ls "$web/node_modules/@img"
+          # sharp's addons and libraries are inside the minimum too.
+          python3 -I packaging/macos/macho.py check "$web/node_modules/@img" 13.5
+
+  cross:
+    name: arm64 Mac, cross-built for x86_64 (as the release Mac)
+    runs-on: macos-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep source line endings stable
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain with both Apple targets
+        run: |
+          [ "$(uname -m)" = arm64 ] || { echo "::error::not an arm64 runner"; exit 1; }
+          rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: The universal host (tauri build --target universal-apple-darwin)
+        run: |
+          npm ci --no-audit --no-fund
+          (cd src-tauri && CI=true node ../node_modules/@tauri-apps/cli/tauri.js build \
+            --target universal-apple-darwin --no-bundle --ci --features auto-install)
+          bin=target/universal-apple-darwin/release/desktop-6529
+          [ -f "$bin" ] || bin=src-tauri/target/universal-apple-darwin/release/desktop-6529
+          lipo "$bin" -verify_arch arm64 x86_64
+          lipo -archs "$bin"
+          for cpu in arm64 x86_64; do
+            # awk reads to the end (no exit): otool never writes into a closed pipe.
+            otool -arch "$cpu" -l "$bin" | awk -v c="$cpu" '!d && /LC_BUILD_VERSION/ { f = 1 } !d && f && $1 == "minos" { print "host " c " needs macOS " $2; d = 1 }'
+          done
+          # Built for the app's minimum (Tauri passes it as MACOSX_DEPLOYMENT_TARGET).
+          mkdir -p "$RUNNER_TEMP/host"
+          cp "$bin" "$RUNNER_TEMP/host/"
+          python3 -I packaging/macos/macho.py check "$RUNNER_TEMP/host" "$(jq -r .bundle.macOS.minimumSystemVersion src-tauri/tauri.conf.json)"
+      - name: The host's tests, cross-compiled for x86_64-apple-darwin
+        working-directory: src-tauri
+        run: |
+          cargo test --all-targets --features auto-install --target x86_64-apple-darwin --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable' \
+            > "$RUNNER_TEMP/tests.txt"
+          [ -s "$RUNNER_TEMP/tests.txt" ] || { echo "::error::no test programs were built"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/x86_64-tests"
+          while IFS= read -r t; do
+            lipo "$t" -verify_arch x86_64
+            cp "$t" "$RUNNER_TEMP/x86_64-tests/"
+          done < "$RUNNER_TEMP/tests.txt"
+          tar -cf "$RUNNER_TEMP/x86_64-tests.tar" -C "$RUNNER_TEMP" x86_64-tests
+          ls -l "$RUNNER_TEMP/x86_64-tests"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86_64-tests-${{ github.run_id }}
+          path: ${{ runner.temp }}/x86_64-tests.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  intel-cross:
+    name: Intel Mac runs the cross-built tests
+    needs: cross
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep source line endings stable
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: x86_64-tests-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - name: Run them (x86_64, not Rosetta)
+        working-directory: src-tauri
+        run: |
+          [ "$(uname -m)" = x86_64 ] || { echo "::error::not an x86_64 runner"; exit 1; }
+          tar -xf "$RUNNER_TEMP/x86_64-tests.tar" -C "$RUNNER_TEMP"
+          export CARGO_MANIFEST_DIR="$PWD"
+          for t in "$RUNNER_TEMP"/x86_64-tests/*; do
+            echo "== $(basename "$t")"
+            "$t"
+          done

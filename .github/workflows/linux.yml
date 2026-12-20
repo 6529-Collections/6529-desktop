@@ -1,0 +1,125 @@
+name: Linux
+# Test the host with a sample site. Release assembly runs separately.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # A new push cancels the previous run of the same branch; a release
+  # dispatch is never cancelled by one.
+  group: linux-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # As checks.yml: AWS-LC from its own C sources with `cc`, never CMake or a
+  # system copy.
+  AWS_LC_SYS_CMAKE_BUILDER: "0"
+  AWS_LC_SYS_USE_SYSTEM: "0"
+  # WebKitGTK 4.1 and GTK 3 development files; libdbus for the Secret Service
+  # and single-instance; `file` for the packaging checks.
+  LINUX_BUILD_DEPS: >-
+    build-essential pkg-config file libwebkit2gtk-4.1-dev libgtk-3-dev
+    libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libdbus-1-dev
+jobs:
+  rust:
+    name: Linux Rust
+    # 22.04: the oldest glibc (2.35) the AppImage supports, the image it is built on.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: src-tauri
+    steps:
+      - name: Keep source line endings stable
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Linux build dependencies
+        working-directory: .
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086 # a word list
+          sudo apt-get install -y --no-install-recommends $LINUX_BUILD_DEPS gnome-keyring dbus
+      - name: Read the pinned Node version
+        id: node
+        working-directory: .
+        run: echo "version=$(sed -n 's/^version=//p' packaging/node.pin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          package-manager-cache: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+      - name: Bridge script tests
+        working-directory: .
+        run: node --test tests/bridge/*.test.mjs
+      - name: Production network pin check (packaging/lib.sh)
+        working-directory: .
+        run: bash packaging/test-network-pin.sh
+      - name: fmt
+        run: cargo fmt --check
+      - name: clippy and tests (default features)
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --all-targets
+      - name: clippy and tests (update-feed, auto-install)
+        run: |
+          for features in update-feed auto-install; do
+            cargo clippy --all-targets --features "$features" -- -D warnings
+            cargo test --all-targets --features "$features"
+          done
+      - name: clippy (rehearsal)
+        run: cargo clippy --all-targets --features rehearsal -- -D warnings
+      - name: Secret Service round trip (sign-in's credential store)
+        run: |
+          out="$(dbus-run-session -- bash -c '
+            printf "ci-only" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            DESKTOP_AUTH_OS_STORE_TEST=1 cargo test --lib os_store_round_trip -- --nocapture 2>&1
+          ')" || { printf '%s\n' "$out"; exit 1; }
+          printf '%s\n' "$out"
+          if grep -q 'skipped:' <<<"$out" || ! grep -q 'os_store_round_trip ... ok' <<<"$out"; then
+            echo "::error::the Secret Service round trip did not run"
+            exit 1
+          fi
+
+  appimage:
+    name: Linux AppImage
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep source line endings stable
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # GStreamer plugins: bundleMediaFramework copies the build machine's
+      # into the AppImage (base, good, bad, libav: H.264/AAC through FFmpeg).
+      - name: Install the Linux build, bundling and test dependencies
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086 # a word list
+          sudo apt-get install -y --no-install-recommends $LINUX_BUILD_DEPS \
+            xvfb xauth dbus dbus-x11 xdg-utils desktop-file-utils xdotool ffmpeg pulseaudio squashfs-tools \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+      - name: Read the pinned Node version
+        id: node
+        run: echo "version=$(sed -n 's/^version=//p' packaging/node.pin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          package-manager-cache: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal
+      - name: Install the pinned Tauri CLI
+        run: npm ci --no-audit --no-fund
+      - name: Build the test AppImage and run it on a virtual display
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- bash packaging/linux/test-appimage.sh

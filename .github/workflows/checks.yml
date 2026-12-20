@@ -1,0 +1,74 @@
+name: Checks
+# fmt, clippy and tests for pull requests into main, on Windows and macOS, with
+# the feature sets the release build compiles (release-build.ps1 Inputs phase).
+# No secrets, no packaging, no signing.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    # AWS-LC (the release list's ML-DSA check) builds from its own C sources
+    # with `cc`, as the release machines build it without CMake. CMAKE_BUILDER
+    # 0 forbids aws-lc-sys's CMake fallback, so a build that would need CMake
+    # fails here; USE_SYSTEM 0 forbids linking an AWS-LC installed on the
+    # machine instead of the crate's sources.
+    env:
+      AWS_LC_SYS_CMAKE_BUILDER: "0"
+      AWS_LC_SYS_USE_SYSTEM: "0"
+    defaults:
+      run:
+        shell: bash
+        working-directory: src-tauri
+    steps:
+      - name: Keep source line endings stable
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+      - name: Bridge script tests
+        working-directory: .
+        run: node --test tests/bridge/*.test.mjs
+      - name: Web build script tests
+        working-directory: .
+        run: node --test web/production-env.test.mjs web/wallet-tables.test.mjs
+      - name: Production network pin check (packaging/lib.sh)
+        working-directory: .
+        run: bash packaging/test-network-pin.sh
+      - name: Release scripts (release assembly, release list, Mach-O reader)
+        working-directory: .
+        run: |
+          bash packaging/test-release-assembly.sh
+          bash packaging/test-releases-feed.sh
+          . packaging/lib.sh
+          "$(find_python)" -I packaging/macos/macho.py self-test
+      - name: fmt
+        run: cargo fmt --check
+      - name: clippy and tests (default features)
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --all-targets
+      - name: clippy and tests (update-feed, auto-install)
+        run: |
+          for features in update-feed auto-install; do
+            cargo clippy --all-targets --features "$features" -- -D warnings
+            cargo test --all-targets --features "$features"
+          done
+      - name: clippy and update tests (rehearsal)
+        run: |
+          cargo clippy --all-targets --features rehearsal -- -D warnings
+          cargo test --lib --features rehearsal updates::

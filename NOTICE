@@ -1,0 +1,11 @@
+6529 Desktop
+Copyright 2026 The 6529 Desktop Authors
+
+The Desktop source in this repository is licensed under the Apache
+License, Version 2.0 (LICENSE). The license does not grant permission
+to use the 6529 name, glyph or other trademarks except as described in
+section 6.
+
+Dependencies retain their own licenses. The 6529 Core executable,
+website bundle and Node.js runtime that ship with the installers are
+separate components. This repository does not distribute those binaries.
