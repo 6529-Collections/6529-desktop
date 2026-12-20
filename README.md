@@ -1,21 +1,24 @@
 # 6529 Desktop
 
-We’re building **6529 Desktop** so your organization can keep talking and
-making decisions even if [6529.io](https://6529.io) goes offline.
+6529 Desktop is the local front end for the **6529 Protocol**, a peer-to-peer
+protocol for people and AI agents to build network-scale organizations.
 
-Desktop is a local front end for the **6529 Protocol**. Here’s how we want
-a vote in a Wave to work.
+## Peer to peer by default
 
-You discuss a proposal with other members in peer-to-peer chat. The
-conversation stays offchain. When you vote, the app on your computer
-connects directly to **6529 Chain**. You can verify the result yourself.
+We’re building Desktop so you can run the front end on your own computer
+and connect directly to other participants and to **6529 Chain**.
+
+Imagine your Wave is choosing an artist for its next commission. You
+discuss the submissions with other members in peer-to-peer chat. The
+conversation stays offchain. You cast your vote on 6529 Chain and verify
+the result on your own computer.
 
 ## What you can do today
 
 The current release candidate runs the 6529 front end locally on Windows,
 macOS and Linux. You can post in Waves and vote. These features still use
-6529.io services. Peer-to-peer chat and a direct connection to 6529 Chain
-are planned for future releases.
+[6529.io](https://6529.io) services. Peer-to-peer chat and a direct connection
+to 6529 Chain are planned for future releases.
 
 [Download 6529 Desktop](https://6529.io/desktop) and follow the
 [installation guide](https://6529.io/desktop/guide).
