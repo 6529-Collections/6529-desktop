@@ -1,0 +1,153 @@
+[package]
+name = "desktop-6529"
+version = "0.1.0-rc.9"
+edition = "2021"
+rust-version = "1.96"
+publish = false
+description = "6529 Desktop: the 6529 website in a Tauri 2 shell"
+
+[lib]
+name = "desktop_6529"
+path = "src/lib.rs"
+
+[[bin]]
+name = "desktop-6529"
+path = "src/main.rs"
+
+[features]
+# Packaged test builds: lets DESKTOP_ENGINE_SELFTEST=1 run the engine page
+# self-test in a release build (see engine.rs). Off by default.
+selftest = []
+# signing lane: wires the signed release list (src/updates.rs, docs/updates.md)
+# to window.updater's "update available" notice. Off until Desktop's release
+# key exists: with updates::TRUSTED_KEYS empty it refuses to compile.
+update-feed = []
+# Automatic updates (src/updates/auto.rs): download, check and install the
+# releases the signed list offers. Production packaging only; it needs the
+# list (update-feed), and acts only in a build signed by 6529.
+auto-install = ["update-feed"]
+# Rehearsal builds only (docs/release-checklist.md, 5a): also trust the
+# rehearsal (TEST) key and install only 0.0.900-rehearsal.N releases. Never
+# shipped; the release tool refuses folders whose programs hold the mark.
+rehearsal = ["auto-install"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.3", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.4", features = [] }
+tauri-plugin-opener = "=2.7.2"
+# deeplinks: custom scheme + single instance (second launch forwards its URL).
+tauri-plugin-deep-link = "=2.6.3"
+tauri-plugin-single-instance = "=2.5.5"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# bridge-auth: native API calls (rustls + ring, webpki roots), profile-state
+# encryption with a key kept in the OS credential store.
+ureq = { version = "=3.5.1", default-features = false, features = ["rustls"] }
+chacha20poly1305 = "=0.10.1"
+base64 = "=0.23.1"
+# engine: the engine API token is zeroed when dropped (already in the lock).
+zeroize = "=1.9.1"
+# signing lane: the signed release list's check, as the validator's
+# (crates/releases, keys::eip712): secp256k1 ECDSA over SHA-256, the key
+# named by its keccak-256 address. The validator's exact pins.
+k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "=0.10.9"
+tiny-keccak = { version = "=2.0.2", features = ["keccak"] }
+# The release list's post-quantum co-signature (src/updates/pq.rs),
+# ML-DSA-87 from aws-lc-rs as the validator checks it, with the features its
+# rustls turns on: no defaults, AWS-LC built from C by `cc` (no CMake on
+# Windows x64 or macOS), NASM objects prebuilt for Windows x64. New to this
+# lock: aws-lc-rs, aws-lc-sys, cmake, fs_extra, jobserver. Its signature's
+# base64 is the `base64` above.
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  # auto-update: Authenticode check of downloaded installers (WinVerifyTrust).
+  "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog",
+  "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust",
+  "Win32_System_JobObjects",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  # titlebar: caption removal, caption buttons (window_chrome/windows.rs).
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  # window.rs close_forwarding: WM_CLOSE on hidden windows closes the app.
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+# titlebar: Windows 10 vs 11 caption details. Already in the lock (wry).
+windows-version = "=0.1.7"
+
+# bridge-misc: native toasts (bridge/notifications.rs). The version
+# tao and wry already use. A toast is clicked through protocol activation
+# (its launch URL), which works from the banner and from Action Center.
+windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "UI_Notifications"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# bridge-misc: native notifications with click events.
+mac-notification-sys = "=0.6.15"
+# frames-and-signals: frame-aware navigation delegate in front of wry's
+# (window.rs `frames_macos`). The versions wry 0.57 already uses.
+objc2 = "0.6.4"
+block2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "NSURL", "NSURLRequest", "NSUserDefaults"] }
+# titlebar: traffic-light measurement and the title-bar double-click action
+# (window_chrome/macos.rs). The version tao already uses.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSButton", "NSControl", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }
+# WKNavigationResponse: frames may not start downloads (window.rs
+# `frames_macos`); objc2-core-foundation: CGFloat setters (window/zoom.rs).
+# wry turns both on already, so the lock does not change.
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKFrameInfo", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKSnapshotConfiguration", "WKWebView"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Linux: the main-frame response guard in front of wry's navigation
+# handler (window.rs `frames_linux`). The version wry 0.57 already uses.
+webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+# Linux: native notifications through org.freedesktop.Notifications
+# (bridge/notifications.rs `linux`). The version tao already uses.
+dbus = "=0.9.12"
+# Linux: the launcher list (xdg-open, gio, ...) for opening links from
+# inside the AppImage without its environment (bridge/external.rs). The
+# version the opener plugin already uses.
+open = "=5.4.5"
+
+# bridge-auth: OS credential store (Windows Credential Manager, macOS Keychain).
+[target.'cfg(windows)'.dependencies.keyring]
+version = "=3.6.3"
+features = ["windows-native"]
+
+[target.'cfg(target_os = "macos")'.dependencies.keyring]
+version = "=3.6.3"
+features = ["apple-native"]
+
+# Linux: the Secret Service over D-Bus (GNOME Keyring, KWallet,
+# KeePassXC), through libdbus (the `dbus` crate tao already uses). New to
+# this lock: dbus-secret-service (and zeroize's derive feature). No
+# transport-encryption feature: the session bus is local to the user, and an
+# encrypted session would add aes/cbc/hkdf/num. No Secret Service running: the
+# store reports unavailable and sign-in fails closed.
+[target.'cfg(target_os = "linux")'.dependencies.keyring]
+version = "=3.6.3"
+features = ["sync-secret-service"]
+
+# Size profile recommended by the Tauri docs ("App size").
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

@@ -1,0 +1,5 @@
+# OWNER: scaffold. Commands every bridge file may rely on.
+[[set]]
+identifier = "bridge-core"
+description = "Scaffold bridge commands (smoke test)."
+permissions = ["allow-desktop-ping"]

@@ -1,0 +1,10 @@
+{
+  "name": "6529-desktop-wallet-e2e",
+  "private": true,
+  "description": "Scripted WalletConnect wallet for 6529 Desktop end-to-end tests",
+  "type": "module",
+  "dependencies": {
+    "@walletconnect/sign-client": "2.23.9",
+    "viem": "2.52.2"
+  }
+}

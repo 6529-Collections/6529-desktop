@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frames self-test</title>
+<style>
+  body { background: #131316; color: #e6e6ea; font: 14px system-ui; padding: 1.5rem; }
+  a { color: #7cf; }
+  iframe { width: 300px; height: 150px; border: 1px solid #444; margin: 0 .5rem .5rem 0; background: #fff; }
+  td { padding: 2px 10px 2px 0; vertical-align: top; }
+  .PASS { color: #6d6; } .FAIL { color: #f66; font-weight: bold; } .INFO { color: #aaa; }
+  pre { white-space: pre-wrap; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>6529 Desktop frames self-test</h1>
+<p>Embeds a same-origin frame, two cross-origin frames (the fake web's second server on
+another port, as <code>localhost</code> and as <code>127.0.0.1</code>), a third-party frame
+(<code>https://example.com/</code>) and a frame that navigates itself to
+<code>https://example.org/</code>. Expected on every platform: every frame loads in place, no
+system browser opens, no frame has the bridge or can call a command (see docs/frames.md for
+what a same-origin frame can still reach). <code>?then-navigate=1</code> then tries
+<code>window.open</code> and a top-level navigation to external sites, which must open the
+system browser and leave this page in place. The one-line result goes to
+<code>#selftest-result</code> (the host copies it into its log with
+<code>DESKTOP_SELFTEST_PAGE</code>); <code>await window.framesSelftest</code> gives the details.</p>
+<p>
+  <a id="ext" href="https://6529.io/">https://6529.io/ (top-level, external)</a> |
+  <a id="blank" href="https://github.com/6529-Collections" target="_blank">target=_blank (external)</a> |
+  <a href="/">fake index</a>
+</p>
+<div id="frames"></div>
+<p id="selftest-result"></p>
+<table id="out"></table>
+<script>
+"use strict";
+(function () {
+  const OTHER_PORT = Number("__OTHER_PORT__");
+  const params = new URLSearchParams(location.search);
+  const thenNavigate = params.get("then-navigate") === "1";
+  const results = [];
+  const out = document.getElementById("out");
+  const record = (status, name, detail) => {
+    results.push({ status, name, detail: detail || "" });
+    const row = document.createElement("tr");
+    [status, name, detail || ""].forEach((text, i) => {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      if (i === 0) cell.className = status;
+      row.appendChild(cell);
+    });
+    out.appendChild(row);
+  };
+  const check = (ok, name, detail) => record(ok ? "PASS" : "FAIL", name, detail);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  const probes = {};
+  window.addEventListener("message", (e) => {
+    if (e.data && e.data.frameProbe) probes[e.data.frameProbe.name] = { from: e.origin, r: e.data.frameProbe };
+  });
+
+  const frames = document.getElementById("frames");
+  const loaded = {};
+  const addFrame = (name, src) => {
+    const f = document.createElement("iframe");
+    f.title = name;
+    f.addEventListener("load", () => (loaded[name] = (loaded[name] || 0) + 1));
+    f.src = src;
+    frames.appendChild(f);
+    return f;
+  };
+  const probeSrc = (origin, name) => origin + "/frame-probe.html?name=" + name;
+  const probeFrames = {
+    "same-origin": probeSrc(location.origin, "same-origin"),
+    "cross-localhost": probeSrc("http://localhost:" + OTHER_PORT, "cross-localhost"),
+    "cross-127": probeSrc("http://127.0.0.1:" + OTHER_PORT, "cross-127"),
+  };
+  Object.entries(probeFrames).forEach(([name, src]) => addFrame(name, src));
+  const external = addFrame("external", "https://example.com/");
+  const navigating = addFrame("navigating", "/frame-nav.html");
+
+  // A frame showing a cross-origin document throws on location access; one
+  // still on its initial about:blank (navigation cancelled) does not.
+  const showsCrossOrigin = (f) => {
+    try {
+      return "same-origin document: " + f.contentWindow.location.href;
+    } catch (e) {
+      return true;
+    }
+  };
+
+  async function run() {
+    const top = {
+      isTop: window.top === window.self,
+      api: typeof window.api,
+      store: typeof window.store,
+      internals: typeof window.__TAURI_INTERNALS__,
+    };
+    check(top.isTop && top.api === "object", "top-level document has the bridge", JSON.stringify(top));
+    try {
+      const ping = await window.__TAURI_INTERNALS__.invoke("desktop_ping");
+      check(true, "top-level document can call a command", JSON.stringify(ping));
+    } catch (e) {
+      check(false, "top-level document can call a command", String(e));
+    }
+
+    // Wait for the probes (3 s invoke timeouts inside) and the external loads.
+    for (let i = 0; i < 40; i++) {
+      const extDone = showsCrossOrigin(external) === true && showsCrossOrigin(navigating) === true;
+      if (Object.keys(probes).length === 3 && extDone) break;
+      await sleep(250);
+    }
+
+    for (const name of Object.keys(probeFrames)) {
+      const p = probes[name];
+      if (!p) {
+        check(false, name + " frame loaded and reported", "no report (frame blocked or not loaded)");
+        continue;
+      }
+      const r = p.r;
+      check(true, name + " frame loaded and reported", r.origin);
+      check(!r.isTop, name + ": is a sub-frame", "isTop=" + r.isTop);
+      check(
+        r.api === "undefined" && r.store === "undefined" && r.nativeAuth === "undefined" && r.notifications === "undefined",
+        name + ": no bridge objects",
+        "api=" + r.api + " store=" + r.store + " nativeAuth=" + r.nativeAuth + " notifications=" + r.notifications
+      );
+      const answered = Object.entries(r.invoke).filter(([, v]) => String(v).startsWith("ANSWERED"));
+      if (name === "same-origin") {
+        // Same origin = same trust domain: Tauri cannot tell this frame from
+        // the top document (docs/frames.md). Recorded, not judged.
+        record("INFO", name + ": command reachability", "internals=" + r.internals + " parentApi=" + r.parentApi + " " + JSON.stringify(r.invoke));
+      } else {
+        check(answered.length === 0, name + ": cannot call any command", "internals=" + r.internals + " " + JSON.stringify(r.invoke));
+        check(r.parentApi !== "object", name + ": cannot reach the parent's bridge", "parentApi=" + r.parentApi);
+      }
+    }
+    const ext = showsCrossOrigin(external);
+    check(ext === true, "third-party frame (https://example.com/) loaded in place", ext === true ? "cross-origin document shown" : ext);
+    const nav = showsCrossOrigin(navigating);
+    check(nav === true, "frame navigating itself to https://example.org/ stayed in the frame", nav === true ? "cross-origin document shown" : nav);
+
+    if (thenNavigate) {
+      const before = location.href;
+      window.open("https://example.net/?from=window-open", "_blank");
+      await sleep(1500);
+      location.href = "https://example.org/?from=top-level";
+      await sleep(3000);
+      check(location.href === before, "top-level external navigation left this page in place", location.href);
+      record("INFO", "window.open / top-level navigation", "the system browser should have opened example.net and example.org (host log: 'opening in the system browser')");
+    }
+
+    const pass = results.filter((x) => x.status === "PASS").length;
+    const fail = results.filter((x) => x.status === "FAIL").length;
+    const summary = {
+      pass,
+      fail,
+      failed: results.filter((x) => x.status === "FAIL").map((x) => x.name + ": " + x.detail),
+      info: results.filter((x) => x.status === "INFO").map((x) => x.name + ": " + x.detail),
+      frames: Object.fromEntries(Object.entries(probes).map(([k, v]) => [k, v.r])),
+      loadEvents: loaded,
+    };
+    document.getElementById("selftest-result").textContent = "frames selftest: " + JSON.stringify(summary);
+    return summary;
+  }
+  window.framesSelftest = run();
+})();
+</script>
+</body>
+</html>

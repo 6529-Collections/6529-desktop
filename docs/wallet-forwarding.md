@@ -1,0 +1,53 @@
+# Browser wallet requests
+
+A Desktop profile can sign in through a browser wallet. The wallet stays
+in the system browser. When the user approves a supported request, the
+host checks the response before giving the result to the page.
+
+## Request and response
+
+1. The site checks `getInfo().supportsWalletForwarding` before it calls
+   [window.desktopWallet](../src-tauri/bridge-js/35-wallet.js).
+2. [The host](../src-tauri/src/bridge/wallet.rs) checks the caller’s origin,
+   the active profile, the wallet address and the requested operation.
+3. [The forwarder](../src-tauri/src/bridge/wallet/forwarder.rs) signs a
+   single-use request and opens the connector in the system browser.
+   The browser displays the request for the user to review.
+4. The browser returns the result through an app link. [The link handler](../src-tauri/src/deeplink.rs)
+   sends wallet responses directly to the pending request.
+5. The host checks the response before the request expires. It verifies a
+   signature against the original payload. For a transaction, it looks up
+   the hash and compares the transaction with the request.
+
+## Supported operations
+
+| Method | What the host checks |
+| --- | --- |
+| `personal_sign` | [Message formats](../src-tauri/src/bridge/wallet/messages.rs) for supported 6529 actions |
+| `eth_signTypedData_v4` | [Domain, fields and types](../src-tauri/src/bridge/wallet/schemas.rs) for supported schemas |
+| `eth_sendTransaction` | [Destination and call data](../src-tauri/src/bridge/wallet/transactions.rs) for approved contract calls |
+
+Network operations have [additional rules](../src-tauri/src/bridge/wallet/network.rs).
+The host checks [market orders](../src-tauri/src/bridge/wallet/market.rs) and
+[Safe transactions](../src-tauri/src/bridge/wallet/safe_tx.rs) against their own formats.
+The host refuses unsupported requests before it opens the browser.
+
+## Pending requests
+
+Only one request can be active at a time. The page can call `status()` to
+check progress or `reopen()` to show the same pending request again.
+Cancellation stops a pending wallet prompt. Once the host starts checking
+a transaction hash, the page cannot cancel that check.
+
+The [transaction lookup](../src-tauri/src/bridge/wallet/rpc.rs) depends on
+the network’s response. A matching pending transaction can still disappear
+or be replaced. Check the network outcome before reporting success. Never
+repeat a write to refresh the display.
+
+## Tests
+
+[The Rust tests](../src-tauri/src/bridge/wallet/tests.rs) use example
+messages, transactions and responses. [The JavaScript tests](../tests/bridge/wallet.test.mjs)
+check the page’s view of the request. Neither suite needs a funded wallet.
+The separate [WalletConnect harness](../tests/wallet-e2e/README.md) exercises
+a different connection path.

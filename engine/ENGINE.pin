@@ -1,0 +1,5 @@
+# The 6529 Core build that 6529 Desktop bundles. engine/build-engine.sh builds
+# exactly this commit of 6529-Collections/6529-client; bump both lines together.
+# 4d2198c: main with `c6529 serve` (the loopback API, docs/serve.md there).
+commit=4d2198cd53d01354c675010de4610d49d34142b1
+version=0.1.0

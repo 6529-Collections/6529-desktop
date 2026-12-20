@@ -1,0 +1,98 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>media self-test</title>
+<style>body{background:#131316;color:#ddd;font:14px system-ui;padding:16px}pre{white-space:pre-wrap}</style></head>
+<body>
+<h1>Media and calls</h1>
+<p>What this web view can play, and what it says about calls. Open it in the app, or start a
+debug build with <code>DESKTOP_SELFTEST_PAGE=/media.html</code>: the host copies the
+<code>#selftest-result</code> line into its log. <code>ok</code> is false when a decoder the website
+needs is missing, when a sample file (<code>/media/sample.*</code>) does not play through, or when
+the calls flag and the web view disagree (no WebRTC but <code>supportsCalls</code> true).</p>
+<pre id="detail"></pre>
+<p id="selftest-result"></p>
+<script>
+(async () => {
+  const out = {};
+  // Decoders the website's media needs (wave and NFT media are mostly MP4/H.264
+  // with AAC, some WebM; audio drops MP3/AAC/Opus).
+  const needed = {
+    "video/mp4; codecs=\"avc1.42E01E\"": "h264",
+    "audio/mp4; codecs=\"mp4a.40.2\"": "aac",
+    "video/webm; codecs=\"vp8\"": "vp8",
+    "video/webm; codecs=\"vp9\"": "vp9",
+    "audio/webm; codecs=\"opus\"": "opus",
+    "audio/mpeg": "mp3",
+    "audio/wav": "wav",
+  };
+  const extra = { "video/mp4; codecs=\"hvc1.1.6.L93.B0\"": "hevc", "video/mp4; codecs=\"av01.0.05M.08\"": "av1" };
+  const v = document.createElement("video");
+  out.canPlay = {};
+  for (const [type, name] of Object.entries({ ...needed, ...extra })) out.canPlay[name] = v.canPlayType(type) || "no";
+  out.missing = Object.values(needed).filter((n) => out.canPlay[n] === "no");
+
+  // Play half a second of a generated WAV (muted): the audio pipeline runs.
+  const rate = 8000, n = rate / 2, buf = new ArrayBuffer(44 + n * 2), d = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); d.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); d.setUint32(16, 16, true);
+  d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, rate, true); d.setUint32(28, rate * 2, true);
+  d.setUint16(32, 2, true); d.setUint16(34, 16, true); str(36, "data"); d.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) d.setInt16(44 + i * 2, Math.sin((i / rate) * 2 * Math.PI * 440) * 8000, true);
+  out.playback = await new Promise((resolve) => {
+    const a = new Audio(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+    a.muted = true;
+    const done = (r) => { clearTimeout(t); resolve(r); };
+    const t = setTimeout(() => done("timeout at " + a.currentTime.toFixed(2) + " s"), 8000);
+    a.addEventListener("ended", () => done("played"));
+    a.addEventListener("error", () => done("error " + (a.error ? a.error.code + " " + a.error.message : "")));
+    a.play().catch((e) => done("play() refused: " + e.name));
+  });
+
+  // Real files, played through (packaging/linux/test-appimage.sh makes them
+  // with ffmpeg: 4 s of test picture and tone). Each must reach "playing" and
+  // advance half a second; sound goes to the default output.
+  const play = (tag, src) =>
+    new Promise((resolve) => {
+      const el = document.createElement(tag);
+      el.src = src;
+      el.preload = "auto";
+      el.style.width = "160px";
+      document.body.appendChild(el);
+      let playing = false;
+      const done = (r) => {
+        clearTimeout(t);
+        el.pause();
+        el.remove();
+        resolve(r);
+      };
+      const t = setTimeout(() => done((playing ? "playing, stalled at " : "timeout at ") + el.currentTime.toFixed(2) + " s"), 12000);
+      el.addEventListener("playing", () => (playing = true));
+      el.addEventListener("timeupdate", () => playing && el.currentTime >= 0.5 && done("played"));
+      el.addEventListener("error", () => done("error " + (el.error ? el.error.code + " " + el.error.message : "")));
+      el.play().catch((e) => done("play() refused: " + e.name));
+    });
+  out.files = {
+    "sample.mp4 (H.264, AAC)": await play("video", "/media/sample.mp4"),
+    "sample.webm (VP9, Opus)": await play("video", "/media/sample.webm"),
+    "sample.m4a (AAC)": await play("audio", "/media/sample.m4a"),
+  };
+
+  // Calls: what the web view has, and what the host says.
+  out.webrtc = typeof window.RTCPeerConnection;
+  out.getUserMedia = typeof (navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  try {
+    const info = await window.api.getInfo();
+    out.os = info.os;
+    out.supportsCalls = info.supportsCalls;
+  } catch (e) {
+    out.supportsCalls = "getInfo failed: " + e;
+  }
+  out.ok =
+    out.missing.length === 0 &&
+    out.playback === "played" &&
+    Object.values(out.files).every((r) => r === "played") &&
+    !(out.webrtc === "undefined" && out.supportsCalls !== false);
+  document.getElementById("detail").textContent = JSON.stringify(out, null, 2);
+  document.getElementById("selftest-result").textContent = "media selftest: " + JSON.stringify(out);
+})();
+</script>
+</body></html>

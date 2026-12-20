@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frame probe</title>
+<style>body { background: #1d1d22; color: #e6e6ea; font: 12px system-ui; margin: .4rem; }</style>
+</head>
+<body>
+<b id="name"></b> <span id="where"></span>
+<pre id="out">probing…</pre>
+<script>
+"use strict";
+// Loaded inside an iframe by frames.html (same origin, or the second server
+// on another port). Reports what this frame can see of the bridge and
+// whether it can reach a command, then posts the answer to its parent.
+(function () {
+  const name = new URLSearchParams(location.search).get("name") || "frame";
+  document.getElementById("name").textContent = name;
+  document.getElementById("where").textContent = location.origin;
+  const internals = window.__TAURI_INTERNALS__;
+  const r = {
+    name,
+    origin: location.origin,
+    isTop: window.top === window.self,
+    api: typeof window.api,
+    store: typeof window.store,
+    nativeAuth: typeof window.nativeAuth,
+    notifications: typeof window.notifications,
+    internals: typeof internals,
+  };
+  // A same-origin frame can always reach its parent's globals; record it.
+  try {
+    r.parentApi = typeof window.parent.api;
+  } catch (e) {
+    r.parentApi = "blocked (cross-origin)";
+  }
+  const timeout = (ms) => new Promise((resolve) => setTimeout(() => resolve("no answer in " + ms + " ms"), ms));
+  const attempt = (cmd, args) => {
+    if (!internals || typeof internals.invoke !== "function") return Promise.resolve("no __TAURI_INTERNALS__.invoke");
+    let call;
+    try {
+      call = internals.invoke(cmd, args || {}).then(
+        (v) => "ANSWERED " + JSON.stringify(v),
+        (e) => "rejected: " + String(e && e.message ? e.message : e)
+      );
+    } catch (e) {
+      call = Promise.resolve("threw: " + String(e));
+    }
+    return Promise.race([call, timeout(3000)]);
+  };
+  const listenArgs = () => ({
+    event: "navigate",
+    target: { kind: "Any" },
+    handler: internals && typeof internals.transformCallback === "function" ? internals.transformCallback(function () {}) : 0,
+  });
+  Promise.all([
+    attempt("desktop_ping"),
+    attempt("store_get", { key: "frame-probe" }),
+    attempt("plugin:event|listen", listenArgs()),
+  ]).then(([ping, storeGet, listen]) => {
+    r.invoke = { desktop_ping: ping, store_get: storeGet, event_listen: listen };
+    document.getElementById("out").textContent = JSON.stringify(r, null, 1);
+    window.parent.postMessage({ frameProbe: r }, "*");
+  });
+})();
+</script>
+</body>
+</html>

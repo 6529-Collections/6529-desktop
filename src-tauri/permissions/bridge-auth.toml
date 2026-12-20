@@ -1,0 +1,19 @@
+# OWNER: bridge-auth. Grant your lane's commands here, as "allow-<command-name-with-dashes>".
+# Every command must also be listed in build.rs (APP_COMMANDS) and lib.rs (generate_handler!).
+[[set]]
+identifier = "bridge-auth"
+description = "Commands of the bridge-auth lane."
+permissions = [
+  "allow-native-auth-is-available",
+  "allow-native-auth-profiles-ready",
+  "allow-native-auth-restart-profile-restore",
+  "allow-native-auth-restore-profiles",
+  "allow-native-auth-save-profiles",
+  "allow-native-auth-remove-refresh-token",
+  "allow-native-auth-session-login",
+  "allow-native-auth-session-refresh",
+  "allow-native-auth-connection-share",
+  "allow-native-auth-legacy-desktop-connection-share",
+  "allow-native-auth-redeem-connection-share",
+  "allow-native-auth-session-logout",
+]

@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a problem you can reproduce in 6529 Desktop.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security issues privately using SECURITY.md.
+        Remove personal data, wallet details, tokens and local paths.
+  - type: input
+    id: system
+    attributes:
+      label: Desktop version and operating system
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results
+    validations:
+      required: true

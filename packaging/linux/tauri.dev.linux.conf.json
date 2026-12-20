@@ -1,0 +1,4 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "desktop-6529-dev"
+}

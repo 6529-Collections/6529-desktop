@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "builtin-pages",
+  "description": "The app's own built-in pages (the Starting page and the error page, served from frontend/ at tauri://localhost or http://tauri.localhost) may drag the window by their title strip on macOS and Linux, and nothing else. Added at runtime by window.rs (window_chrome)",
+  "windows": ["main"],
+  "local": true,
+  "permissions": ["window-chrome"]
+}

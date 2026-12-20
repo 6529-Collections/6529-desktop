@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "The bridge: only the main window, and only at the exact origin of the local web server (http://localhost:<port>), may call the app's commands. Added at runtime by window.rs, which replaces remote.urls with that exact origin once the port is known; the placeholder below is never used as is. Each lane grants its commands in its own permission set under permissions/.",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://localhost:<port, set at runtime>"]
+  },
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "bridge-core",
+    "bridge-auth",
+    "bridge-misc",
+    "deeplinks",
+    "engine",
+    "window-chrome",
+    "wallet"
+  ]
+}

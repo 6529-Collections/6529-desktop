@@ -1,0 +1,6 @@
+# OWNER: deeplinks. Grant your lane's commands here, as "allow-<command-name-with-dashes>".
+# Every command must also be listed in build.rs (APP_COMMANDS) and lib.rs (generate_handler!).
+[[set]]
+identifier = "deeplinks"
+description = "Commands of the deeplinks lane."
+permissions = ["allow-deeplink-navigation-ready"]

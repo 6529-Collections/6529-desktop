@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bridge self-test</title>
+<style>
+  body { background: #131316; color: #e6e6ea; font: 14px system-ui; padding: 1.5rem; }
+  table { border-collapse: collapse; }
+  td { padding: 2px 10px 2px 0; vertical-align: top; }
+  .PASS { color: #6d6; } .FAIL { color: #f66; font-weight: bold; } .INFO { color: #aaa; }
+  code { color: #9cf; }
+</style>
+</head>
+<body>
+<h1>6529 Desktop bridge self-test</h1>
+<p>Checks that every bridge method the website calls exists with the right type and returns
+the right shape. Add <code>?side-effects=1</code> to also open a browser tab, show a
+notification and set the badge. From a script: <code>await window.bridgeSelftest</code>
+resolves to <code>{ pass, fail, results }</code>.</p>
+<p id="summary">running…</p>
+<p id="selftest-result" hidden></p>
+<table id="out"></table>
+<script>
+"use strict";
+(function () {
+  const results = [];
+  const sideEffects = new URLSearchParams(location.search).get("side-effects") === "1";
+  const out = document.getElementById("out");
+
+  function record(status, name, detail) {
+    results.push({ status, name, detail: detail || "" });
+    const row = document.createElement("tr");
+    for (const text of [status, name, detail || ""]) {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      if (text === status) cell.className = status;
+      row.appendChild(cell);
+    }
+    out.appendChild(row);
+  }
+  const pass = (name, detail) => record("PASS", name, detail);
+  const fail = (name, detail) => record("FAIL", name, detail);
+  const info = (name, detail) => record("INFO", name, detail);
+  const check = (name, ok, detail) => (ok ? pass(name, detail) : fail(name, detail));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isPromise = (v) => !!v && typeof v.then === "function";
+  const json = (v) => { try { return JSON.stringify(v); } catch { return String(v); } };
+
+  async function step(name, fn) {
+    try {
+      const detail = await fn();
+      pass(name, detail === undefined ? "" : typeof detail === "string" ? detail : json(detail));
+    } catch (e) {
+      fail(name, e && e.message ? e.message : String(e));
+    }
+  }
+  function expect(cond, message) {
+    if (!cond) throw new Error(message);
+  }
+  /** Resolves with the payload of the first event a register(cb) call delivers. */
+  function nextEvent(register, unregister, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        unregister(cb);
+        reject(new Error("no event within " + timeoutMs + " ms"));
+      }, timeoutMs);
+      function cb(_event, payload) {
+        clearTimeout(timer);
+        unregister(cb);
+        resolve(payload);
+      }
+      register(cb);
+    });
+  }
+
+  // The bridge-misc contract: every method the website calls (6529-core
+  // electron-src/preload.ts and renderer call sites), by object.
+  const CONTRACT = {
+    api: [
+      "on", "send", "sendSync", "invoke",
+      "openExternal", "openExternalChrome", "openExternalFirefox", "openExternalBrave",
+      "showFile", "openLogs", "extractCrashReport",
+      "goBack", "goForward", "getNavigationState", "onNavigationStateChange", "offNavigationStateChange",
+      "onSeedWalletsChange", "offSeedWalletsChange",
+      "getInfo", "getIpfsInfo",
+      "getDesktopValidatorVisible", "setDesktopValidatorVisible", "getDesktopValidatorStatus",
+      "isDesktopValidatorInstalled", "openDesktopValidator",
+      "sanitizeProfilePicture",
+      "getLocalIpfsPreferences", "setLocalIpfsEnabled", "restartForLocalIpfs",
+      "onIpfsStatusChange", "onLocalIpfsFrameFailed",
+      "getMainWorker", "getScheduledWorkers", "getCrashReports",
+      "onWalletConnection", "handleWalletResponse", "onNavigate", "navigationReady", "offNavigate",
+      "onNotificationNavigate", "offNotificationNavigate",
+      "onWorkerUpdate", "offWorkerUpdate",
+      "getLastLines", "startTail", "stopTail", "onTailLine", "getPreviousLines",
+      "onOpenSearch", "offOpenSearch",
+    ],
+    store: ["get", "set", "remove"],
+    notifications: ["showNotification", "setBadge"],
+    updater: [
+      "checkUpdates", "onUpdateAvailable", "offUpdateAvailable", "onUpdateNotAvailable",
+      "offUpdateNotAvailable", "onUpdateError", "offUpdateError", "onUpdateProgress",
+      "offUpdateProgress", "onUpdateDownloaded", "offUpdateDownloaded", "downloadUpdate",
+      "installUpdate",
+    ],
+    seedConnector: [
+      "initRequest", "onInitRequest", "onSettled", "onWalletInvalidated", "showToast",
+      "onShowToast", "confirm", "reject", "disconnect", "onDisconnect",
+    ],
+    localDb: ["getTdhInfo", "getTdhInfoForKey", "getTransactions", "getNfts"],
+    walletPasswords: [
+      "isAvailable", "generate", "hasSavedPassword", "unlock", "lock", "recover", "offerSave",
+      "forget",
+    ],
+  };
+  // Other lanes' objects: listed, not judged here.
+  const OTHER_LANES = {
+    nativeAuth: [
+      "profilesReady", "restartProfileRestore", "restoreProfiles", "saveProfiles", "isAvailable",
+      "removeRefreshToken", "sessionLogin", "sessionRefresh", "createConnectionShare",
+      "createLegacyDesktopConnectionShare", "redeemConnectionShare", "sessionLogout",
+    ],
+  };
+
+  async function run() {
+    check("isElectron(): typeof window.api === 'object'", typeof window.api === "object");
+    for (const [object, methods] of Object.entries(CONTRACT)) {
+      const target = window[object];
+      if (!target || typeof target !== "object") {
+        fail("window." + object, "missing");
+        continue;
+      }
+      for (const m of methods) {
+        check("window." + object + "." + m + " is a function", typeof target[m] === "function", typeof target[m]);
+      }
+    }
+    for (const [object, methods] of Object.entries(OTHER_LANES)) {
+      const target = window[object];
+      const present = target ? methods.filter((m) => typeof target[m] === "function").length : 0;
+      info("window." + object + " (other lane)", present + "/" + methods.length + " methods present");
+    }
+
+    // store
+    const key = "bridge-selftest-" + Date.now();
+    await step("store.set/get round trip", async () => {
+      const value = { accounts: ["0x0000000000000000000000000000000000000001"], chainId: 1 };
+      expect((await window.store.set(key, value)) === undefined, "set resolved a value");
+      const got = await window.store.get(key);
+      expect(json(got) === json(value), "got " + json(got));
+    });
+    await step("store.set stores strings and null", async () => {
+      await window.store.set(key, "text");
+      expect((await window.store.get(key)) === "text", "string");
+      await window.store.set(key, null);
+      expect((await window.store.get(key)) === null, "null");
+    });
+    await step("store.remove, then get resolves undefined", async () => {
+      await window.store.remove(key);
+      expect((await window.store.get(key)) === undefined, "still present");
+      await window.store.remove(key);
+    });
+    await step("store.set(key, undefined) removes", async () => {
+      await window.store.set(key, 1);
+      await window.store.set(key, undefined);
+      expect((await window.store.get(key)) === undefined, "still present");
+    });
+    await step("store rejects oversized values and keys", async () => {
+      let rejectedValue = false, rejectedKey = false;
+      try { await window.store.set(key, "x".repeat(1024 * 1024 + 1)); } catch { rejectedValue = true; }
+      try { await window.store.set("k".repeat(300), 1); } catch { rejectedKey = true; }
+      expect(rejectedValue && rejectedKey, "value " + rejectedValue + ", key " + rejectedKey);
+      expect((await window.store.get(key)) === undefined, "oversized value was stored");
+    });
+
+    // getInfo
+    await step("api.getInfo shape", async () => {
+      const i = await window.api.getInfo();
+      expect(i && typeof i === "object", "not an object");
+      expect(Number.isInteger(i.port) && i.port === Number(location.port), "port " + i.port);
+      expect(/^(local|staging)?core6529$/.test(i.scheme), "scheme " + i.scheme);
+      expect(typeof i.environment === "string" && i.environment, "environment");
+      expect(i.supportsInAppUpdates === false, "supportsInAppUpdates");
+      expect(i.supportsWalletForwarding === true, "supportsWalletForwarding");
+      expect(typeof i.app_version === "string", "app_version");
+      expect(i.ipfsPort === null && i.ipfsRpcPort === null && i.ipfsSwarmPort === null, "ipfs ports");
+      expect(!("home_dir" in i) && !("user_data_path" in i), "local paths exposed");
+      return { port: i.port, scheme: i.scheme, environment: i.environment, os: i.os, arch: i.arch, app_version: i.app_version };
+    });
+
+    // openExternal
+    await step("api.openExternal* return undefined and ignore bad input", async () => {
+      expect(window.api.openExternal("javascript:alert(1)") === undefined, "javascript:");
+      expect(window.api.openExternal("file:///C:/Windows/") === undefined, "file:");
+      expect(window.api.openExternal(undefined) === undefined, "undefined");
+      if (sideEffects) {
+        window.api.openExternal("https://6529.io/");
+        window.api.openExternalBrave("https://github.com/6529-Collections");
+        return "opened 6529.io (default) and GitHub (Brave or default)";
+      }
+      return "launch not exercised (no side-effects)";
+    });
+
+    // navigation
+    await step("api.getNavigationState shape", async () => {
+      const s = await window.api.getNavigationState();
+      expect(typeof s.canGoBack === "boolean" && typeof s.canGoForward === "boolean", json(s));
+      return s;
+    });
+    await step("navigation: pushState fires nav-state-change, goBack/goForward work", async () => {
+      const on = window.api.onNavigationStateChange, off = window.api.offNavigationStateChange;
+      const pushed = nextEvent(on, off, 2000);
+      history.pushState({}, "", location.pathname + location.search + "#selftest-nav");
+      const afterPush = await pushed;
+      expect(afterPush && afterPush.canGoBack === true, "after push: " + json(afterPush));
+      const back = nextEvent(on, off, 2000);
+      window.api.goBack();
+      await back;
+      expect(location.hash !== "#selftest-nav", "goBack did not leave the pushed entry");
+      const s = await window.api.getNavigationState();
+      expect(s.canGoForward === true, "canGoForward after back: " + json(s));
+      const fwd = nextEvent(on, off, 2000);
+      window.api.goForward();
+      await fwd;
+      expect(location.hash === "#selftest-nav", "goForward did not return");
+      return "Navigation API: " + (typeof window.navigation === "object");
+    });
+    await step("api.onOpenSearch fires on Ctrl/Cmd+F", async () => {
+      const mac = /Mac/.test(navigator.platform);
+      const got = nextEvent(window.api.onOpenSearch, window.api.offOpenSearch, 1000);
+      const ev = new KeyboardEvent("keydown", { key: "f", ctrlKey: !mac, metaKey: mac, cancelable: true });
+      window.dispatchEvent(ev);
+      await got;
+      expect(ev.defaultPrevented, "browser find was not suppressed");
+    });
+
+    // notifications
+    await step("notifications return undefined", async () => {
+      window.api.onNotificationNavigate(() => {});
+      if (sideEffects) {
+        expect(window.notifications.showNotification(Date.now(), "", "6529 Desktop self-test", "Click me: opens /notifications?selftest=1", "/notifications?selftest=1", { targetAddress: null }) === undefined, "showNotification");
+        expect(window.notifications.setBadge(3) === undefined, "setBadge");
+        return "notification shown, badge 3";
+      }
+      expect(window.notifications.setBadge(0) === undefined, "setBadge");
+      return "badge 0 (no notification without side-effects)";
+    });
+
+    // updater
+    await step("updater.checkUpdates -> update-not-available", async () => {
+      const got = nextEvent(window.updater.onUpdateNotAvailable, window.updater.offUpdateNotAvailable, 3000);
+      expect(window.updater.checkUpdates() === undefined, "returned a value");
+      const payload = await got;
+      expect(payload && typeof payload.version === "string", json(payload));
+      return payload;
+    });
+    await step("updater.downloadUpdate -> update-error; installUpdate is a no-op", async () => {
+      const got = nextEvent(window.updater.onUpdateError, window.updater.offUpdateError, 3000);
+      window.updater.downloadUpdate();
+      const payload = await got;
+      expect(window.updater.installUpdate() === undefined, "installUpdate");
+      return payload;
+    });
+
+    // seed wallets and generic channels
+    await step("api.sendSync('getSeedWallets') is synchronous { error:false, data:[] }", async () => {
+      const r = window.api.sendSync("getSeedWallets");
+      expect(!isPromise(r), "returned a promise");
+      expect(r.error === false && Array.isArray(r.data) && r.data.length === 0, json(r));
+    });
+    await step("api.sendSync on other seed/worker channels returns { error:true }", async () => {
+      for (const ch of ["getSeedWallet", "addSeedWallet", "importSeedWallet", "deleteSeedWallet", "addRpcProvider", "manualStartWorker", "stopWorker"]) {
+        const r = window.api.sendSync(ch, "x");
+        expect(r && r.error === true && typeof r.data === "string", ch + ": " + json(r));
+      }
+    });
+    await step("api.sendSync/send/invoke/on reject unknown channels (Electron allow-list)", async () => {
+      for (const fn of ["sendSync", "send", "invoke", "on"]) {
+        let threw = false;
+        try { window.api[fn]("get-private-key", () => {}); } catch { threw = true; }
+        expect(threw, fn + " did not throw");
+      }
+    });
+    await step("api.invoke on allowed channels rejects", async () => {
+      let rejected = false;
+      try { await window.api.invoke("fullRefreshWorker", "x"); } catch { rejected = true; }
+      expect(rejected, "resolved");
+    });
+    await step("seedConnector.initRequest rejects 'not available'", async () => {
+      try {
+        await window.seedConnector.initRequest({ requestId: "1", from: "0x", chainId: 1, method: "personal_sign", params: [] });
+      } catch (e) {
+        expect(/not available in 6529 Desktop/.test(e.message), e.message);
+        return e.message;
+      }
+      throw new Error("resolved");
+    });
+    await step("seedConnector subscriptions return unsubscribe functions; showToast echoes", async () => {
+      for (const m of ["onInitRequest", "onSettled", "onWalletInvalidated", "onShowToast", "onDisconnect"]) {
+        const un = window.seedConnector[m](() => {});
+        expect(typeof un === "function", m);
+        un();
+      }
+      let toast;
+      const un = window.seedConnector.onShowToast((t) => (toast = t));
+      window.seedConnector.showToast({ type: "error", message: "x" });
+      un();
+      expect(toast && toast.message === "x", "no echo");
+      await window.seedConnector.disconnect();
+    });
+    await step("walletPasswords report unavailable", async () => {
+      expect((await window.walletPasswords.isAvailable()) === false, "isAvailable");
+      expect((await window.walletPasswords.hasSavedPassword("0x1")) === false, "hasSavedPassword");
+      const r = await window.walletPasswords.unlock("0x1", "pw");
+      expect(r.ok === false && r.code === "unavailable", json(r));
+      await window.walletPasswords.lock();
+    });
+
+    // local features
+    await step("localDb answers empty", async () => {
+      expect((await window.localDb.getTdhInfo()) === undefined, "getTdhInfo");
+      expect((await window.localDb.getTdhInfoForKey("k")) === undefined, "getTdhInfoForKey");
+      const t = await window.localDb.getTransactions();
+      const n = await window.localDb.getNfts();
+      expect(Array.isArray(t.data) && t.data.length === 0 && t.total === 0, json(t));
+      expect(Array.isArray(n.data) && n.data.length === 0, json(n));
+    });
+    await step("IPFS reports disabled", async () => {
+      expect((await window.api.getIpfsInfo()).status === "disabled", "getIpfsInfo");
+      const p = await window.api.getLocalIpfsPreferences();
+      expect(p.enabled === false && p.restartRequired === false, json(p));
+      expect(typeof window.api.onIpfsStatusChange(() => {}) === "function", "onIpfsStatusChange unsubscribe");
+      expect(typeof window.api.onLocalIpfsFrameFailed(() => {}) === "function", "onLocalIpfsFrameFailed unsubscribe");
+      let rejected = false;
+      try { await window.api.restartForLocalIpfs(); } catch { rejected = true; }
+      expect(rejected, "restartForLocalIpfs resolved");
+    });
+    await step("sanitizeProfilePicture checks format and size", async () => {
+      const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).buffer;
+      const ok = await window.api.sanitizeProfilePicture(png);
+      expect(ok.ok === true && ok.contentType === "image/png" && ok.fileName === "pfp.png" && ok.bytes.byteLength === 12, json(ok));
+      const bad = await window.api.sanitizeProfilePicture(new Uint8Array([1, 2, 3]).buffer);
+      expect(bad.ok === false && typeof bad.error === "string", json(bad));
+      const big = await window.api.sanitizeProfilePicture(new ArrayBuffer(2 * 1024 * 1024 + 1));
+      expect(big.ok === false, "accepted > 2 MB");
+    });
+    await step("Desktop Validator: not installed", async () => {
+      expect((await window.api.getDesktopValidatorVisible()) === false, "visible");
+      expect((await window.api.isDesktopValidatorInstalled()) === false, "installed");
+      expect((await window.api.getDesktopValidatorStatus()).service === "unavailable", "status");
+    });
+    await step("workers, logs, crash reports: empty", async () => {
+      const mw = await window.api.getMainWorker();
+      expect(mw.mainTask && typeof mw.mainTask.namespace === "string", json(mw));
+      const sw = await window.api.getScheduledWorkers();
+      expect(Array.isArray(sw.tasks) && Array.isArray(sw.rpcProviders), json(sw));
+      expect(Array.isArray(await window.api.getCrashReports()), "crash reports");
+      expect(Array.isArray((await window.api.getLastLines("", 20)).lines), "getLastLines");
+      expect(Array.isArray((await window.api.getPreviousLines("", 0, 20)).lines), "getPreviousLines");
+      for (const m of ["startTail", "stopTail", "onTailLine", "showFile", "openLogs", "extractCrashReport", "onWorkerUpdate", "offWorkerUpdate", "handleWalletResponse", "onSeedWalletsChange", "offSeedWalletsChange"]) {
+        expect(window.api[m](() => {}) === undefined, m);
+      }
+    });
+    await step("deep-link methods (deeplinks lane) do not throw", async () => {
+      window.api.onNavigate(() => {});
+      window.api.offNavigate(() => {});
+      window.api.onWalletConnection(() => {});
+      await window.api.navigationReady();
+    });
+    await step("caller checks pass for the top-level app page (nativeAuth, navigationReady)", async () => {
+      // Both check the main window's tracked top-level URL (window::TopUrl).
+      expect(typeof (await window.nativeAuth.isAvailable()) === "boolean", "nativeAuth.isAvailable");
+      const state = await window.nativeAuth.restoreProfiles({ version: 1, accounts: [], activeAddress: null });
+      expect(state && state.version === 1 && Array.isArray(state.accounts), "nativeAuth.restoreProfiles");
+      await window.api.navigationReady();
+    });
+
+    // wallet forwarding (window.desktopWallet). Nothing here opens the
+    // browser: every request is refused before that (no signed-in profile
+    // after the empty restore above, or a method v1 does not forward).
+    await step("desktopWallet: methods, frozen, advertised in getInfo", async () => {
+      const w = window.desktopWallet;
+      expect(w && typeof w === "object" && Object.isFrozen(w), "window.desktopWallet");
+      for (const m of ["request", "cancel", "reopen", "capabilities", "status", "onStatusChange", "onLateTransaction"]) {
+        expect(typeof w[m] === "function", m);
+      }
+      expect((await window.api.getInfo()).supportsWalletForwarding === true, "getInfo flag");
+    });
+    await step("desktopWallet.capabilities and status", async () => {
+      const c = await window.desktopWallet.capabilities();
+      expect(c.version === 1 && json(c.methods) === json(["personal_sign", "eth_signTypedData_v4", "eth_sendTransaction"]) && c.context === true, json(c));
+      expect(/^[0-9a-f]{64}$/.test(c.transactionRules), "transactionRules hash");
+      const s = await window.desktopWallet.status();
+      expect(s && s.pending === false, json(s));
+      expect((await window.desktopWallet.cancel()) === undefined, "cancel");
+      expect((await window.desktopWallet.reopen()) === undefined, "reopen");
+      return c;
+    });
+    await step("desktopWallet.request refuses before opening the browser", async () => {
+      const a = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+      // A transaction object without data and value: refused as invalid;
+      // viem's retry method is not forwarded at all.
+      const tx = await window.desktopWallet.request({
+        method: "eth_sendTransaction", params: [{ from: a, to: a }], address: a, chainId: 1,
+      });
+      expect(tx.ok === false && tx.code === "invalid", json(tx));
+      const retry = await window.desktopWallet.request({
+        method: "wallet_sendTransaction", params: [{ from: a, to: a }], address: a, chainId: 1,
+      });
+      expect(retry.ok === false && retry.code === "unsupported", json(retry));
+      const raw = await window.desktopWallet.request({ method: "eth_sign", params: [a, "0x00"], address: a, chainId: 1 });
+      expect(raw.ok === false && raw.code === "unsupported", json(raw));
+      const chain = await window.desktopWallet.request({ method: "personal_sign", params: ["0x6869", a], address: a, chainId: 5 });
+      expect(chain.ok === false && chain.code === "wrong-chain", json(chain));
+      const freeText = await window.desktopWallet.request({ method: "personal_sign", params: ["0x6869", a], address: a, chainId: 1 });
+      expect(freeText.ok === false && freeText.code === "refused", json(freeText));
+      // An allow-listed message (structured drop signature) for this origin:
+      // refused only because no profile is signed in.
+      const m1 = [
+        "6529 Action", "Version: 2", "Audience: api.6529.io", "Domain: " + location.host,
+        "Client Origin: " + location.origin, "Wallet: " + a, "Chain ID: 1",
+        "Issued At: 2026-11-14T12:00:00.000Z", "Expiration Time: 2026-11-14T12:05:00.000Z",
+        "Nonce: 00000000-0000-4000-8000-000000000001", "Action: create_drop",
+        "Payload Hash: " + "2c".repeat(32), "Purpose: Sign this message to create a 6529 drop.",
+      ].join("\n");
+      const hex = "0x" + Array.from(new TextEncoder().encode(m1), (x) => x.toString(16).padStart(2, "0")).join("");
+      const signedOut = await window.desktopWallet.request({ method: "personal_sign", params: [hex, a], address: a, chainId: 1 });
+      expect(signedOut.ok === false && signedOut.code === "not-signed-in", json(signedOut));
+      const junk = await window.desktopWallet.request("junk");
+      expect(junk.ok === false && junk.code === "invalid", json(junk));
+      const text = json([tx, raw, chain, freeText, signedOut, junk]);
+      expect(!/localhost|browser-connector|#w=/.test(text), "no URL in answers");
+      return [tx.code, raw.code, chain.code, freeText.code, signedOut.code, junk.code];
+    });
+
+    const summary = {
+      pass: results.filter((r) => r.status === "PASS").length,
+      fail: results.filter((r) => r.status === "FAIL").length,
+      results,
+    };
+    document.getElementById("summary").textContent =
+      summary.fail === 0 ? "ALL PASS (" + summary.pass + ")" : summary.fail + " FAIL, " + summary.pass + " PASS";
+    // One line for DESKTOP_SELFTEST_PAGE=/bridge-selftest.html (host log).
+    document.getElementById("selftest-result").textContent =
+      "bridge selftest: " + JSON.stringify({
+        pass: summary.pass,
+        fail: summary.fail,
+        failed: results.filter((r) => r.status === "FAIL").map((r) => r.name),
+      });
+    return summary;
+  }
+
+  window.bridgeSelftest = run().catch((e) => {
+    fail("self-test crashed", String(e && e.stack ? e.stack : e));
+    return { pass: 0, fail: 1, results };
+  });
+})();
+</script>
+</body>
+</html>

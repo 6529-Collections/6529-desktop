@@ -1,0 +1,11 @@
+{
+  "name": "6529-desktop",
+  "private": true,
+  "description": "Build tooling for 6529 Desktop (Tauri CLI for packaging)",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.3"
+  }
+}

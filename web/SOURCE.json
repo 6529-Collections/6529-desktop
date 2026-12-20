@@ -1,0 +1,7 @@
+{
+  "core_repository": "6529-Collections/6529-core",
+  "core_commit": "e156b50689e974b77535ef69f9e96d13fabd1c4c",
+  "website_repository": "6529-Collections/6529seize-frontend",
+  "website_commit": "9c48dbd6a1acaef7c1534a945c68ea90c9ea09c6",
+  "website_commit_source": "Pinned tested website build for Desktop 0.1.0-rc.9"
+}

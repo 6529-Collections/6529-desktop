@@ -1,0 +1,20 @@
+:root { color-scheme: dark; }
+html, body { margin: 0; height: 100%; background: #131316; color: #e6e6ea; font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 18vh 1.5rem 2rem; }
+h1 { font-size: 1.25rem; font-weight: 600; margin: 0 0 0.75rem; }
+pre { white-space: pre-wrap; word-break: break-word; background: #1d1d22; padding: 0.75rem; border-radius: 6px; color: #b8b8c2; }
+/* The title strip, as the website draws it (docs/titlebar.md). The window
+   chrome script sets the variables before first paint; the fallbacks are the
+   Windows values. On Windows `app-region` makes it the caption (WebView2);
+   on macOS the script drags by [data-desktop-drag-region]. */
+.titlebar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 1;
+  height: var(--desktop-titlebar-height, 34px); box-sizing: border-box;
+  padding: 0 calc(var(--desktop-titlebar-inset-right, 0px) + 12px) 0 calc(var(--desktop-titlebar-inset-left, 0px) + 12px);
+  display: flex; align-items: center;
+  background: var(--desktop-titlebar-background, #000); border-bottom: 1px solid rgba(55, 55, 62, 0.95);
+  -webkit-app-region: drag; app-region: drag; -webkit-user-select: none; user-select: none; cursor: default;
+}
+html[data-desktop-titlebar="native"] .titlebar { display: none; }
+.titlebar-name { font-size: 12px; color: #9a9a9a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html[data-desktop-focused="false"] .titlebar-name { color: #5d5d5d; }
