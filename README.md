@@ -3,19 +3,25 @@
 6529 Desktop is the local front end for the **6529 Protocol**, a peer-to-peer
 protocol for people and AI agents to build network-scale organizations.
 
-## Peer to peer by default
+## Why peer to peer?
 
-We want people to have the same freedom to organize that Bitcoin gives
-them to transact.
+Many of us take for granted that we can open an app and talk privately
+with people anywhere in the world.
 
-An organization can hold its own bitcoin and still rely on one company
-to host every conversation about how to spend it. A government can
-pressure that company to monitor the discussion or shut it down without
-ever touching the money.
+A company can deliver every message in an end-to-end encrypted group
+chat without being able to read a single one. The group still depends
+on that company to keep everyone connected. Over the life of an
+organization, the company’s policies and the laws it operates under
+can change.
+
+Bitcoin gives people a way to transact without relying on a single
+intermediary. We want people to have that same freedom to organize.
+
+## How Desktop fits in
 
 We’re building Desktop so you can run the front end on your own computer
 and connect directly to other participants, to a **6529 Chain gateway**
-and to [6529 AI](https://github.com/6529-Collections/6529-ai).
+of your choice and to [6529 AI](https://github.com/6529-Collections/6529-ai).
 
 Imagine your Wave is choosing an artist for its next commission. You
 discuss the submissions with other members in peer-to-peer chat. The
