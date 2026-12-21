@@ -1,0 +1,507 @@
+"""Run the Linux updater through the real bridge, Node server and WebKitGTK."""
+import hashlib
+import json
+import os
+import queue
+import select
+import stat
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from Xlib import display, X, protocol
+
+
+def version(n):
+    return f"0.0.900-rehearsal.{n}"
+
+
+def digest(path):
+    with path.open("rb") as f:
+        hasher = hashlib.sha256()
+        for block in iter(lambda: f.read(1024 ** 2), b""):
+            hasher.update(block)
+        return hasher.hexdigest()
+
+
+def artifact(n):
+    image, = (releases / version(n)).glob("*.AppImage")
+    return image
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def respond(self, data, offset=0):
+        self.send_response(206 if offset else 200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data) - offset))
+        if offset:
+            self.send_header("Content-Range", f"bytes {offset}-{len(data)-1}/{len(data)}")
+        self.end_headers()
+        self.wfile.write(data[offset:])
+
+    def do_POST(self):
+        if self.path != "/control":
+            return self.send_error(404)
+        message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        event, data = message["event"], message.get("payload")
+        case = self.server.case
+        reply = ""
+        if event == "poll":
+            try:
+                reply = case.commands.get_nowait()
+            except queue.Empty:
+                pass
+        else:
+            case.events.append((message.get("version"), event, data))
+            if event == "info" and case.defer:
+                reply = "defer"
+        self.respond(reply.encode())
+
+    def do_GET(self):
+        case = self.server.case
+        n = case.feed
+        path = urlsplit(self.path).path
+        if path in ("/desktop-releases.json", "/desktop-releases.json.sig"):
+            self.respond((releases / f"feed{n}" / path.removeprefix("/desktop-")).read_bytes())
+            return
+        if path != f"/download/{version(n)}/{artifact(n).name}":
+            return self.send_error(404)
+
+        case.downloads.append(n)
+        blob = artifact(n).read_bytes()
+        if case.name == "corrupt":
+            blob = blob[:-1] + bytes([blob[-1] ^ 1])
+        if case.name == "retry":
+            if len(case.downloads) == 1:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(blob)))
+                self.end_headers()
+                self.wfile.write(blob[:3 * 1024 ** 2])
+                self.close_connection = True
+                return
+            header = self.headers["Range"]
+            assert header.startswith("bytes=") and header.endswith("-")
+            offset = int(header[6:-1])
+            assert 0 < offset <= 3 * 1024 ** 2
+            case.resumed = offset
+            return self.respond(blob, offset)
+        self.respond(blob)
+
+
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, address):
+        self.case.error = sys.exc_info()[1]
+
+
+class Case:
+    def __init__(self, name, path):
+        self.name = name
+        self.home = path / "home"
+        self.env = os.environ.copy()
+        for key, sub in {
+            "HOME": "", "TMPDIR": ".tmp", "XDG_RUNTIME_DIR": ".run",
+            "XDG_CACHE_HOME": ".cache", "XDG_CONFIG_HOME": ".config",
+            "XDG_STATE_HOME": ".local/state", "XDG_DATA_HOME": ".local/share"
+        }.items():
+            d = self.home / sub
+            d.mkdir(parents=True, mode=0o700, exist_ok=True)
+            self.env[key] = str(d)
+        if mode == "extract":
+            self.env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+        else:
+            self.env["FUSERMOUNT_PROG"] = shutil.which("fusermount3")
+        self.env["DESKTOP_REHEARSAL_NORMAL_DELAY"] = (
+            "0-0" if name in ("migration", "settings") else "1800-1800"
+        )
+        if name == "recovery":
+            self.env["DESKTOP_REHEARSAL_FAIL_START"] = version(2)
+        self.app = path / "Applications" / "Renamed \u0394 6529.AppImage"
+        self.app.parent.mkdir()
+        first = 0 if name == "migration" else 1
+        self.marker = {"origin": version(first), "value": 6529}
+        self.data = self.home / ".local/share/io.6529.desktop.dev"
+        self.store = self.data / "store.json"
+        self.saved_store = None
+        shutil.copy2(artifact(first), self.app)
+        self.commands = queue.Queue()
+        self.events = []
+        self.downloads = []
+        self.feed = 2
+        self.resumed = 0
+        self.defer = False
+        self.error = None
+        self.log = path / "output"
+
+    def check(self):
+        if self.error:
+            raise self.error
+        for _, event, value in self.events:
+            if event == "error":
+                raise AssertionError(value)
+
+    def event(self, n, name, value=None, timeout=35):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self.check()
+            for v, event, payload in self.events:
+                if (v, event) == (version(n), name):
+                    if value is None or (payload["id"] if name == "state" else payload) == value:
+                        return payload
+            time.sleep(0.1)
+        raise AssertionError((n, name, value, self.events[-8:]))
+
+    def previous(self, n):
+        key = hashlib.sha256(os.fsencode(self.app.name)).hexdigest()
+        path = self.app.parent / f".6529-update-{key}" / "previous"
+        if n is None:
+            assert not path.exists()
+        else:
+            assert digest(path) == hashes[n] and os.access(path, os.X_OK)
+
+    def installed(self, n):
+        assert digest(self.app) == hashes[n] and os.access(self.app, os.X_OK)
+        assert not self.app.stat().st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        if self.saved_store:
+            assert digest(self.store) == self.saved_store
+
+    def state(self, shared=False):
+        root = self.data / "update"
+        if not shared:
+            root = root / "appimages" / hashlib.sha256(os.fsencode(self.app)).hexdigest()
+        return json.loads((root / "auto.json").read_text())
+
+    def start(self, *args):
+        self.events.clear()
+        # Move the one-second rehearsal hold well outside this launch.
+        point = (int(time.time()) + 3600) % 86400
+        self.env["DESKTOP_REHEARSAL_HOLD"] = f"{point}-{(point + 1) % 86400}"
+        with self.log.open("ab") as log:
+            return subprocess.Popen([self.app, *args], stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, env=self.env, cwd=self.home)
+
+    def loaded(self, n):
+        info = self.event(n, "info")
+        support = n > 0 and self.name != "readonly"
+        assert info == {"os": "linux", "arch": "x64", "supports": support, "scheme": "localcore6529"}, info
+        handler = self.data.parent / "applications/io.6529.desktop.dev-handler.desktop"
+        entry = handler.read_text()
+        assert f'Exec="{self.app}" %u' in entry and "x-scheme-handler/localcore6529" in entry
+        if self.defer:
+            self.event(n, "deferred", True)
+        else:
+            marker = self.event(n, "ready")
+            assert marker == self.marker == json.loads(self.store.read_text())["updater-test"]
+            self.saved_store = self.saved_store or digest(self.store)
+        row = (self.home / "starts").read_text().splitlines()[-1]
+        pid, outer, inner, argc = row.split("\t")
+        assert Path(outer) == self.app
+        assert os.path.ismount(inner) == (mode == "fuse")
+        self.host = Path(inner) / "usr/bin/desktop-6529"
+        self.pid = int(pid)
+        assert Path(f"/proc/{pid}/exe").readlink() == self.host
+        assert digest(self.host) == (releases / f"host{n}.sha256").read_text().strip()
+        self.installed(n)
+        print(f"  Loaded {version(n)} via {mode}, verified executable and profile")
+        return int(argc)
+
+    def launch(self, n, *args):
+        self.process = self.start(*args)
+        self.loaded(n)
+
+    def quit(self):
+        # Wait on the specific process that passed the packaged launch checks.
+        fd = os.pidfd_open(self.pid)
+        try:
+            assert Path(f"/proc/{self.pid}/exe").readlink() == self.host
+            if self.name == "signal":
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            else:
+                # Ask the actual GTK window to close, as a window manager would.
+                x = display.Display()
+                try:
+                    pid_atom = x.intern_atom("_NET_WM_PID")
+                    delete = x.intern_atom("WM_DELETE_WINDOW")
+                    windows = []
+                    for w in x.screen().root.query_tree().children:
+                        prop = w.get_full_property(pid_atom, X.AnyPropertyType)
+                        if (prop and prop.value[0] == self.pid and
+                                w.get_attributes().map_state == X.IsViewable and
+                                delete in (w.get_wm_protocols() or ())):
+                            windows.append(w)
+                    window, = windows
+                    window.send_event(protocol.event.ClientMessage(
+                        window=window, client_type=x.intern_atom("WM_PROTOCOLS"),
+                        data=(32, [delete, X.CurrentTime, 0, 0, 0])))
+                    x.sync()
+                finally:
+                    x.close()
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            assert poll.poll(30000), "Desktop did not quit"
+        finally:
+            os.close(fd)
+        status = self.process.wait(timeout=30)
+        assert status == 0, status
+        self.check()
+
+    def stage(self, n, automatic=False):
+        if not automatic:
+            self.commands.put("download")
+        target = version(self.feed)
+        self.event(n, "available", target, timeout=120 if automatic else 35)
+        self.event(n, "downloaded", target)
+        state = self.event(n, "state", "U8")
+        assert state["canInstall"] and state["target"] == target
+        assert self.downloads[-1] == self.feed
+        self.installed(n)
+        self.previous(None)
+
+    def confirm(self, n, old):
+        self.installed(n)
+        self.previous(old)
+        self.launch(n)
+        self.event(n, "state", "U9")
+        self.previous(old)
+        self.quit()
+        self.installed(n)
+        self.previous(None)
+        state = self.state()
+        assert not state.get("image")
+        result = state["result"]
+        assert result["word"] == "UPDATED" and result["version"] == version(n)
+
+    def migration(self):
+        self.launch(0)
+        assert self.event(0, "legacy") and self.event(0, "legacy-install")
+        assert "not available" in self.event(0, "update-error")["message"]
+        self.quit()
+        self.installed(0)
+        assert not self.downloads
+        staged = self.app.with_suffix(".manual")
+        shutil.copy2(artifact(1), staged)
+        assert digest(staged) == hashes[1]
+        staged.replace(self.app)
+        for source in (1, 2):
+            self.feed = source + 1
+            self.launch(source)
+            self.stage(source, automatic=True)
+            assert not [e for e in self.events if e[1] == "ok"]
+            self.quit()
+            self.confirm(self.feed, source)
+        assert self.downloads == [2, 3]
+
+    def recovery(self):
+        self.launch(1)
+        self.stage(1)
+        self.quit()
+        for _ in range(3):
+            self.previous(1)
+            assert self.start().wait(timeout=30) == 3
+            self.installed(2)
+        self.previous(1)
+        self.launch(1)
+        self.event(1, "state", "U9")
+        self.previous(2)
+        self.quit()
+        self.installed(1)
+        self.previous(None)
+        result = self.state()["result"]
+        assert result["word"] == "ROLLED_BACK" and result["version"] == version(2)
+        self.launch(1)
+        state = self.event(1, "state", "U11")
+        assert not state["canInstall"] and state.get("target") is None
+        assert {"version": version(2), "sha256": hashes[2]} in self.state()["refused"]
+        for command in ("check", "download"):
+            self.events.clear()
+            self.commands.put(command)
+            self.event(1, "ok", command)
+            self.event(1, "state-change", "U11")
+            assert self.event(1, "update-error")["kind"] == "refused"
+            time.sleep(1)
+            assert len([e for e in self.events if e[1] == "update-error"]) == 1
+            assert not [e for e in self.events if e[1] in ("available", "downloaded")]
+            assert self.downloads == [2]
+        self.quit()
+        self.feed = 3
+        self.launch(1)
+        self.stage(1)
+        self.quit()
+        self.confirm(3, 1)
+        assert self.downloads == [2, 3]
+
+    def settings(self):
+        self.launch(1)
+        self.commands.put("disable")
+        self.event(1, "ok", "disable")
+        self.commands.put("check")
+        self.event(1, "available", version(2))
+        self.event(1, "state", "U4")
+        time.sleep(6)
+        assert not self.downloads and self.state(shared=True)["auto"] is False
+        self.stage(1)
+        self.quit()
+        self.installed(1)
+        self.previous(None)
+        self.launch(1)
+        self.event(1, "state", "U8")
+        assert self.state(shared=True)["auto"] is False
+        self.commands.put("enable")
+        self.event(1, "ok", "enable")
+        self.quit()
+        self.confirm(2, 1)
+        assert self.downloads == [2] and self.state(shared=True)["auto"] is True
+
+    def readonly(self):
+        self.app = artifact(1)
+        assert os.statvfs(self.app.parent).f_flag & os.ST_RDONLY
+        self.launch(1)
+        self.commands.put("check")
+        state = self.event(1, "state", "U14")
+        assert not state["canInstall"] and state["target"] == version(2)
+        self.quit()
+        self.installed(1)
+        self.previous(None)
+        assert not self.downloads
+
+    def copies(self):
+        self.launch(1)
+        self.stage(1)
+        self.quit()
+        first = self.app
+        self.previous(1)
+        first_state = self.state()
+        self.app = first.with_name("Second Desktop.AppImage")
+        shutil.copy2(artifact(1), self.app)
+        self.launch(1)
+        self.stage(1)
+        self.quit()
+        self.confirm(2, 1)
+        self.app = first
+        assert self.state()["phase"] == first_state["phase"]
+        self.confirm(2, 1)
+        assert self.downloads == [2, 2]
+
+    def restart(self):
+        self.launch(1, "localcore6529://navigate/lab")
+        self.event(1, "navigate", "/lab")
+        self.stage(1)
+        self.commands.put("busy")
+        self.event(1, "ok", "busy")
+        time.sleep(5.5)  # Desktop spaces out requests from the page.
+        self.commands.put("install")
+        refusal = self.event(1, "refusal")
+        assert refusal[0] == "install" and "Saving a synthetic draft" in refusal[1]
+        self.installed(1)
+        self.previous(None)
+        self.commands.put("clear")
+        self.event(1, "ok", "clear")
+        time.sleep(5.5)
+        old_pid = self.pid
+        self.events.clear()
+        self.commands.put("install")
+        assert self.loaded(2) == 0 and self.pid != old_pid
+        self.event(2, "state", "U9")
+        assert not [e for e in self.events if e[1] == "navigate"]
+        self.previous(1)
+        self.quit()
+        self.installed(2)
+        self.previous(None)
+        assert self.state()["result"]["word"] == "UPDATED"
+
+    def signal(self):
+        self.launch(1)
+        self.stage(1)
+        self.quit()
+        self.confirm(2, 1)
+
+    def retry(self):
+        self.launch(1)
+        self.stage(1)
+        self.quit()
+        assert self.downloads == [2, 2] and self.resumed
+        self.confirm(2, 1)
+
+    def corrupt(self):
+        self.launch(1)
+        self.commands.put("download")
+        error = self.event(1, "update-error")
+        assert error["kind"] == "download" and "SHA-256" in error["message"]
+        self.quit()
+        self.installed(1)
+        self.previous(None)
+        assert self.downloads == [2, 2] and not self.state()["ready"]
+
+    def interruption(self):
+        self.launch(1)
+        self.stage(1)
+        # Abrupt loss of the running host before a normal quit.
+        fd = os.pidfd_open(self.pid)
+        try:
+            assert Path(f"/proc/{self.pid}/exe").readlink() == self.host
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+        assert self.process.wait(timeout=30) != 0
+        self.installed(1)
+        self.previous(None)
+        self.launch(1)
+        self.event(1, "state", "U8")
+        self.quit()
+        self.confirm(2, 1)
+        assert self.downloads == [2]
+
+    def nohealth(self):
+        self.launch(1)
+        self.stage(1)
+        self.quit()
+        self.defer = True
+        self.launch(2)
+        time.sleep(1)
+        assert not [e for e in self.events if e[1] == "ready"]
+        self.quit()
+        phase = self.state()["phase"]
+        assert phase["phase"] == "watching" and phase.get("ready_at") is None
+        self.defer = False
+        self.confirm(2, 1)
+
+
+def rehearse(name):
+    print(f"START {mode} {name}")
+    with tempfile.TemporaryDirectory() as directory, Server(("127.0.0.1", 42871), Handler) as server:
+        case = Case(name, Path(directory))
+        server.case = case
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            getattr(case, name)()
+            case.check()
+        except Exception:
+            print("Bridge events:", case.events[-12:])
+            print("Last Desktop messages:")
+            print("\n".join(case.log.read_text(errors="replace").splitlines()[-10:]))
+            raise
+        finally:
+            server.shutdown()
+        print(f"PASS {mode} {name}, downloads {case.downloads}")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run without Python optimization to enforce checks")
+    mode = sys.argv[1]
+    assert mode in ("fuse", "extract")
+    releases = Path(sys.argv[2]).resolve()
+    hashes = [digest(artifact(n)) for n in range(4)]
+    for scenario in ("signal", "readonly", "restart", "copies", "retry", "corrupt",
+                     "interruption", "nohealth", "settings", "recovery", "migration"):
+        rehearse(scenario)

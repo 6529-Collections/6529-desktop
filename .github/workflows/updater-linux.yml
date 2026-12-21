@@ -1,0 +1,62 @@
+name: Desktop updater on Linux
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      require_fuse:
+        description: Require a writable FUSE device for both launch modes
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-updater-linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  appimage:
+    name: AppImage migration and recovery
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: "1.96.0"
+      AWS_LC_SYS_CMAKE_BUILDER: "0"
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      CARGO_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install build and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config file libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libdbus-1-dev \
+            xvfb xauth python3-xlib dbus dbus-x11 xdg-utils desktop-file-utils \
+            bubblewrap fuse3 shellcheck squashfs-tools
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Check rehearsal scripts
+        run: shellcheck tests/linux-updater/*.sh
+      - name: Build a private OpenSSL 3.5 CLI for the test signatures
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --proto '=https' --retry 2 --max-time 180 \
+            https://github.com/openssl/openssl/releases/download/openssl-3.5.5/openssl-3.5.5.tar.gz \
+            -o openssl.tar.gz
+          echo 'b28c91532a8b65a1f983b4c28b7488174e4a01008e29ce8e69bd789f28bc2a89  openssl.tar.gz' | sha256sum -c -
+          tar xf openssl.tar.gz
+          cd openssl-3.5.5
+          ./Configure no-shared no-tests
+          make -j3 build_programs > "$RUNNER_TEMP/openssl-build.log"
+          echo "OPENSSL=$PWD/apps/openssl" >> "$GITHUB_ENV"
+      - name: Exercise packaged Desktop against a local signed feed
+        env:
+          REQUIRE_FUSE: ${{ inputs.require_fuse && '1' || '0' }}
+        run: bash tests/linux-updater/run.sh

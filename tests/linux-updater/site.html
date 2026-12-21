@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Desktop update rehearsal</title>
+  <main>Desktop update rehearsal</main>
+  <script>
+    // The controller lives in this test's private network namespace.
+    let version;
+    async function send(event, payload) {
+      const body = JSON.stringify({ version, event, payload });
+      const response = await fetch("http://127.0.0.1:42871/control", { method: "POST", body });
+      if (!response.ok) throw Error("Controller returned " + response.status);
+      return response.text();
+    }
+
+    async function rehearse() {
+      const api = window.api;
+      const updater = window.updater;
+      const info = await api.getInfo();
+      version = info.app_version;
+      const response = await send("info", {
+        os: info.os,
+        arch: info.arch,
+        supports: info.supportsInAppUpdates,
+        scheme: info.scheme
+      });
+      if (response === "defer") return send("deferred", true);
+
+      api.onNavigate((_event, path) => send("navigate", path));
+      api.onWalletConnection(() => send("error", "Unexpected wallet event"));
+      updater.onUpdateError((e, data) => send("update-error", data || e));
+      updater.onUpdateDownloaded((e, data) => send("downloaded", (data || e).version));
+      updater.onUpdateAvailable((e, data) => send("available", (data || e).version));
+      updater.onUpdateState((e, data) => send("state-change", (data || e).id));
+      await api.navigationReady();
+
+      const key = "updater-test";
+      const marker = await window.store.get(key);
+      if (marker === undefined) {
+        await window.store.set(key, { origin: version, value: 6529 });
+      }
+      await send("ready", await window.store.get(key));
+      if (version === "0.0.900-rehearsal.0") {
+        await send("legacy", (await updater.getState()) === null);
+        await updater.downloadUpdate();
+        await updater.installUpdate();
+        return send("legacy-install", true);
+      }
+
+      const commands = {
+        download: () => updater.downloadUpdate(),
+        install: () => updater.installUpdate(),
+        check: () => updater.checkUpdates(),
+        disable: () => updater.setSettings({ auto: false }),
+        enable: () => updater.setSettings({ auto: true }),
+        busy: () => updater.setBusy(true, "Saving a synthetic draft"),
+        clear: () => updater.setBusy(false, "")
+      };
+      let last;
+      for (;;) {
+        const { id, canInstall, version: target } = await updater.getState();
+        if (id !== last) {
+          last = id;
+          await send("state", { id, canInstall, target });
+        }
+        const command = await send("poll", id);
+        if (command) {
+          try {
+            await commands[command]();
+            await send("ok", command);
+          } catch (error) {
+            await send("refusal", [command, String(error)]);
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+
+    addEventListener("load", () => rehearse().catch(error => send("error", String(error))));
+  </script>
+</html>

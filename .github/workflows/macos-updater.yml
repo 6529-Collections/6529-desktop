@@ -8,6 +8,11 @@ on:
       - rust-toolchain.toml
       - src-tauri/**
       - packaging/macos/**
+      - packaging/node.pin
+      - packaging/lib.sh
+      - dev/fake-web/**
+      - package.json
+      - package-lock.json
       - tests/macos/**
   workflow_dispatch:
 permissions:
@@ -50,3 +55,14 @@ jobs:
           python3 -IB crates/updater-6529/verify.py
       - name: Reject ad-hoc releases and exercise native bundle recovery
         run: python3 -IB tests/macos/updater.py
+      - name: Build and launch four sample-site releases in WKWebView
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          npm ci --ignore-scripts --no-audit --no-fund
+          source packaging/lib.sh
+          arch="$EXPECTED_ARCH"
+          if [ "$arch" = x86_64 ]; then arch=x64; fi
+          runtime="$(fetch_node "darwin-$arch" "$RUNNER_TEMP/desktop-node")"
+          check_node "$runtime"
+          python3 -IB tests/macos/packaged.py "$runtime"

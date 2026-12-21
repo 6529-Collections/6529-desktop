@@ -54,6 +54,9 @@ New-Item -ItemType Directory -Path 'src-tauri/target/qualification' | Out-Null
 Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination "src-tauri/$node"
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9355'
 $hashes = @{}
+$buildDifferences = @()
+$extractor = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+if (!(Test-Path $extractor)) { throw '7-Zip is required to inspect each NSIS package' }
 $target = (Resolve-Path 'src-tauri/target/debug').Path
 foreach ($n in 1..4) {
   $version = "0.0.900-rehearsal.$n"
@@ -77,16 +80,26 @@ foreach ($n in 1..4) {
   $setup = @(Get-ChildItem "$target/bundle/nsis" -Filter "*_$($version)_*-setup.exe")
   if ($setup.Count -ne 1) { throw "Expected a single $version installer" }
   Copy-Item -LiteralPath $setup[0].FullName -Destination "$lab/$n.exe"
-  $hashes[$n] = (Get-FileHash -LiteralPath "$target/desktop-6529.exe").Hash
+  # Compare the installation with the exact payload bundled by makensis.
+  # Also record the executable Tauri left on the build machine.
+  $built = (Get-FileHash -LiteralPath "$target/desktop-6529.exe").Hash
+  $unpack = Join-Path $lab "payload-$n"
+  & $extractor e "$lab/$n.exe" -r 'desktop-6529.exe' "-o$unpack" -aou -bd
+  if ($LASTEXITCODE) { throw "Could not read installer $n" }
+  if (@(Get-ChildItem $unpack -File).Count -ne 1) { throw 'Expected a single application in the installer' }
+  $hashes[$n] = (Get-FileHash -LiteralPath "$unpack/desktop-6529.exe").Hash
   if (@($hashes.Values | Sort-Object -Unique).Count -ne $n) { throw 'A build reused a previous program' }
-  Write-Host "Built $version with SHA256 $($hashes[$n])"
+  Write-Host "Version $version build SHA256 $built, packaged SHA256 $($hashes[$n])"
+  if ($built -ne $hashes[$n]) { $buildDifferences += $version }
 }
 
 function Invoke-Package([int]$n) {
   $arguments = if ($n -eq 1) { "/S /D=$dest" } else { '/S /UPDATE' }
   $setup = Start-Process -FilePath "$lab/$n.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru
   if (!$setup.WaitForExit(180000) -or $setup.ExitCode -ne 0) { throw "Installer $n failed" }
-  if ((Get-FileHash -LiteralPath $exe).Hash -ne $hashes[$n]) { throw "Program $n differs after installation" }
+  $installed = (Get-FileHash -LiteralPath $exe).Hash
+  Write-Host "Installed $n SHA256 $installed"
+  if ($installed -ne $hashes[$n]) { throw "Program $n differs from its installer" }
   if (!(Test-Path $uninstallKey)) { throw 'Missing installed product record' }
   if ((Get-FileHash -LiteralPath "$dest/web/server.js").Hash -ne (Get-FileHash "$site/server.js").Hash) {
     throw 'The sample site did not survive installation'
@@ -97,7 +110,7 @@ function Test-Launch([int]$n, [bool]$before, [bool]$after) {
   $start = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   $app = Start-Process -FilePath $exe -PassThru
   $line = & node "$PSScriptRoot/wait-content.mjs" 9355 $start 120
-  if ($LASTEXITCODE) { throw "$version did not render the sample site" }
+  if ($LASTEXITCODE) { throw "$version did not render the sample site. Last state $line" }
   $state = $line | ConvertFrom-Json
   $marker = if ($n -eq 1) { $null } else { 'synthetic' }
   $expected = ConvertTo-Json -InputObject @($version,$before,$before,$marker,$after,$after) -Compress
@@ -144,4 +157,5 @@ while ((Get-Date) -lt $deadline -and ((Test-Path $exe) -or (Test-Path $uninstall
   Start-Sleep -Milliseconds 250
 }
 if ((Test-Path $exe) -or (Test-Path $uninstallKey) -or (Test-Path $stage)) { throw 'Uninstall left staging or the application' }
+if ($buildDifferences.Count) { throw "Unexpected difference between build and package for $buildDifferences" }
 Write-Host 'Manual NSIS replacement and recovery passed. Automatic signed installation and Core were not exercised.'
