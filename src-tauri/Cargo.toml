@@ -1,6 +1,6 @@
 [package]
 name = "desktop-6529"
-version = "0.1.0-rc.9"
+version = "0.1.0-rc.10"
 edition = "2021"
 rust-version = "1.96"
 publish = false
@@ -95,13 +95,13 @@ windows-version = "=0.1.7"
 windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "UI_Notifications"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# bridge-misc: native notifications with click events.
+# bridge-misc: bundle identity for native notifications.
 mac-notification-sys = "=0.6.15"
 # frames-and-signals: frame-aware navigation delegate in front of wry's
 # (window.rs `frames_macos`). The versions wry 0.57 already uses.
 objc2 = "0.6.4"
 block2 = "0.6"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "NSURL", "NSURLRequest", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "NSURL", "NSURLRequest", "NSUserDefaults", "NSUserNotification"] }
 # titlebar: traffic-light measurement and the title-bar double-click action
 # (window_chrome/macos.rs). The version tao already uses.
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSButton", "NSControl", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }

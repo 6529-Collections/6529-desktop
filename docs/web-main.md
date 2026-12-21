@@ -18,6 +18,21 @@ check](../src-tauri/src/web_server/readiness.rs) waits for a response.
 The webview then opens the site. The [bridge](frames.md) supplies native
 features, including [browser wallet requests](wallet-forwarding.md).
 
+## Prepare logs for support
+
+Desktop limits each server or host log to 8 MiB. If the startup page reports
+a port conflict, follow its port recovery steps. For other startup errors, open
+**Prepare a log excerpt to share** and paste the relevant lines. Choose
+**Remove common personal details**. Review the result and remove any
+remaining account details or local paths. The editor works locally and leaves your
+original log unchanged.
+
+The startup page appears before the website loads. Desktop currently uses
+English for the error message, instructions, log controls, status text and
+native error messages in every locale. The Desktop team needs to select
+translations from the system language at startup and retain English for
+languages without a translation.
+
 ## Review a website change
 
 Record the source revision and the digest of the assembled web bundle.

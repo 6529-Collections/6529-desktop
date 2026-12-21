@@ -31,6 +31,17 @@ const callVoid = function (cmd, args) {
   });
 };
 
+// Tauri runs profile commands on a worker pool. Keep the order of page calls.
+let profileTail = Promise.resolve();
+const profileChange = async function (cmd, state) {
+  const args = { state: JSON.parse(JSON.stringify(state ?? null)) };
+  const next = profileTail.then(function () { return call(cmd, args); });
+  profileTail = next.then(function () {
+    if (typeof recoverWalletResult === "function") recoverWalletResult();
+  }, function () {});
+  return next;
+};
+
 const nativeAuth = Object.freeze({
   profilesReady: function () {
     return callVoid("native_auth_profiles_ready");
@@ -39,10 +50,10 @@ const nativeAuth = Object.freeze({
     return callVoid("native_auth_restart_profile_restore");
   },
   restoreProfiles: function (current) {
-    return call("native_auth_restore_profiles", { state: current });
+    return profileChange("native_auth_restore_profiles", current);
   },
   saveProfiles: function (state) {
-    return callVoid("native_auth_save_profiles", { state: state });
+    return profileChange("native_auth_save_profiles", state).then(function () {});
   },
   isAvailable: function () {
     return call("native_auth_is_available");

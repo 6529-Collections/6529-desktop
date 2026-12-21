@@ -215,6 +215,13 @@ write_bundle_config() {
   } > "$out"
 }
 
+check_release_source() {
+  local status
+  status="$(git -C "$repo_root" status --porcelain --untracked-files=normal)" || die "cannot read the Desktop checkout"
+  [ -z "$status" ] || die "production requires a clean Desktop checkout"
+  node "$(native_path "$repo_root/web/build-source.cjs")" "$2" "$(native_path "$1")" || die "website provenance check failed"
+}
+
 # Records what went into a build next to the artifacts.
 write_build_info() { # <out file> <identity> <web dir> <node version> [update channel]
   local web_build
@@ -222,7 +229,7 @@ write_build_info() { # <out file> <identity> <web dir> <node version> [update ch
   cat > "$1" <<EOF
 {
   "desktop_commit": "$(git -C "$repo_root" rev-parse HEAD)",
-  "desktop_dirty": $( [ -z "$(git -C "$repo_root" status --porcelain --untracked-files=no)" ] && echo false || echo true ),
+  "desktop_dirty": $( [ -z "$(git -C "$repo_root" status --porcelain --untracked-files=normal)" ] && echo false || echo true ),
   "identity": "$2",
   "engine_commit": "$(pin_value "$repo_root/engine/ENGINE.pin" commit)",
   "node_version": "$4",

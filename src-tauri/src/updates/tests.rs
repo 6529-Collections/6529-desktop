@@ -149,6 +149,11 @@ pub(super) fn installer_fixture(body: &[u8], dual: bool) -> (Trust, Vec<u8>, Vec
 }
 
 // Give both builds a visible release in each channel.
+const SAMPLE_FIRST: &str = if super::REHEARSAL {
+  "0.1.0-rehearsal.1"
+} else {
+  "0.1.0"
+};
 const SAMPLE_STABLE: &str = if super::REHEARSAL {
   "0.2.0-rehearsal.1"
 } else {
@@ -182,7 +187,7 @@ fn sample(sequence: u64, published: &str) -> Vec<u8> {
     "{{\"format\":1,\"sequence\":{sequence},\"published\":\"{published}\",\"download_page\":\"https://6529.io/desktop\",\"releases\":[{},{},{}]}}\n",
     release(SAMPLE_TEST, "test", 'd'),
     release(SAMPLE_STABLE, "stable", 'e'),
-    release("0.1.0", "stable", 'f'),
+    release(SAMPLE_FIRST, "stable", 'f'),
   )
   .into_bytes()
 }
@@ -345,7 +350,10 @@ fn malformed_lists_and_signature_files_are_refused() {
   // Signed, but breaking a rule: oldest first.
   let disordered = String::from_utf8(sample(5, "2026-11-14T12:00:00Z"))
     .unwrap()
-    .replace("\"version\":\"0.1.0\"", "\"version\":\"0.9.0\"");
+    .replace(
+      &format!("\"version\":\"{SAMPLE_FIRST}\""),
+      "\"version\":\"0.9.0\"",
+    );
   let disordered = cosigned(disordered.as_bytes());
   let sig = sign_with(&TEST_SECRET, DOMAIN, &disordered);
   assert!(matches!(
@@ -410,7 +418,7 @@ fn oversized_lists_and_answers_are_refused() {
 #[test]
 fn a_newer_release_on_this_channel_is_announced() {
   let feed = Feed::parse(&sample(5, "2026-11-14T12:00:00Z")).unwrap();
-  match assess(&feed, "0.1.0", "stable", NOW).unwrap() {
+  match assess(&feed, SAMPLE_FIRST, "stable", NOW).unwrap() {
     Verdict::Available {
       release,
       download_page,
@@ -422,21 +430,21 @@ fn a_newer_release_on_this_channel_is_announced() {
     }
     v => panic!("{v:?}"),
   }
-  match assess(&feed, "0.1.0", "test", NOW).unwrap() {
+  match assess(&feed, SAMPLE_FIRST, "test", NOW).unwrap() {
     Verdict::Available { release, .. } => assert_eq!(release.version, SAMPLE_TEST),
     v => panic!("{v:?}"),
   }
   assert_eq!(
-    assess(&feed, "0.2.0", "stable", NOW).unwrap(),
+    assess(&feed, SAMPLE_STABLE, "stable", NOW).unwrap(),
     Verdict::Current {
-      version: "0.2.0".into(),
+      version: SAMPLE_STABLE.into(),
       sequence: 5
     }
   );
-  // A build newer than every release (a development build) is current.
+  // A development build cannot infer its status from a list that omits it.
   assert!(matches!(
-    assess(&feed, "9.0.0", "test", NOW).unwrap(),
-    Verdict::Current { .. }
+    assess(&feed, "9.0.0", "test", NOW),
+    Err(Error::Invalid(_))
   ));
 }
 
@@ -446,20 +454,20 @@ fn a_rolled_back_list_is_refused_and_the_floor_kept() {
   let (j2, s2) = signed(20, "2026-11-14T12:00:00Z");
   let held = Held::verify(&j2, &s2, &t).unwrap();
   let (j1, s1) = signed(10, "2026-11-14T11:00:00Z");
-  let o = decide(Some(&held), (&j1, &s1), &t, "0.1.0", "stable", NOW);
+  let o = decide(Some(&held), (&j1, &s1), &t, SAMPLE_FIRST, "stable", NOW);
   assert_eq!(o.verdict.unwrap_err(), Error::RolledBack(20, 10));
   assert!(o.keep.is_none());
   // The same list again: an answer, nothing new to keep.
-  let o = decide(Some(&held), (&j2, &s2), &t, "0.1.0", "stable", NOW);
+  let o = decide(Some(&held), (&j2, &s2), &t, SAMPLE_FIRST, "stable", NOW);
   assert!(matches!(o.verdict, Ok(Verdict::Available { .. })));
   assert!(o.keep.is_none());
   // A newer list replaces it.
   let (j3, s3) = signed(30, "2026-11-14T12:30:00Z");
-  let o = decide(Some(&held), (&j3, &s3), &t, "0.1.0", "stable", NOW);
+  let o = decide(Some(&held), (&j3, &s3), &t, SAMPLE_FIRST, "stable", NOW);
   assert_eq!(o.keep.unwrap().feed.sequence, 30);
   // A list this build cannot verify neither answers nor replaces.
   let other = sign_with(&OTHER_SECRET, DOMAIN, &j3);
-  let o = decide(Some(&held), (&j3, &other), &t, "0.1.0", "stable", NOW);
+  let o = decide(Some(&held), (&j3, &other), &t, SAMPLE_FIRST, "stable", NOW);
   assert!(matches!(o.verdict, Err(Error::UnknownKey(_))));
   assert!(o.keep.is_none());
 }
@@ -469,20 +477,20 @@ fn a_stale_list_never_says_up_to_date() {
   let t = test_trust();
   // Signed 2026-08-01: more than 90 days before NOW.
   let (json, sig) = signed(5, "2026-08-01T00:00:00Z");
-  let o = decide(None, (&json, &sig), &t, "0.2.0", "stable", NOW);
+  let o = decide(None, (&json, &sig), &t, SAMPLE_STABLE, "stable", NOW);
   assert_eq!(
     o.verdict.unwrap_err(),
     Error::Stale("2026-08-01T00:00:00Z".into())
   );
-  // It still raises the floor, and still announces what it lists.
+  // It raises the floor but cannot recommend a release.
   assert!(o.keep.is_some());
-  let o = decide(None, (&json, &sig), &t, "0.1.0", "stable", NOW);
-  assert!(matches!(o.verdict, Ok(Verdict::Available { .. })));
+  let o = decide(None, (&json, &sig), &t, SAMPLE_FIRST, "stable", NOW);
+  assert!(matches!(o.verdict, Err(Error::Stale(_))));
   // Just inside the window: current.
   let published = NOW - STALE_AFTER_SECS + 60;
   assert!(published > super::time::parse_utc("2026-08-01T00:00:00Z").unwrap());
   let (json, sig) = signed(6, "2026-08-16T12:01:00Z");
-  let o = decide(None, (&json, &sig), &t, "0.2.0", "stable", NOW);
+  let o = decide(None, (&json, &sig), &t, SAMPLE_STABLE, "stable", NOW);
   assert!(
     matches!(o.verdict, Ok(Verdict::Current { .. })),
     "{:?}",
@@ -620,16 +628,16 @@ fn the_signing_tools_dry_run_verifies_under_the_test_key_only() {
     PqCheck::Verified(vec![pq::REHEARSAL_PQ_KEY_ID.to_string()])
   );
   assert_eq!(pq::check(DRYRUN_LIST, pq::PQ_KEYS), PqCheck::Unknown);
-  // The rehearsal build verifies the pair but never offers its production release.
+  // A verified list still cannot offer a download to an unlisted build.
   let t = test_trust();
   let o = decide(None, (DRYRUN_LIST, DRYRUN_SIG), &t, "0.0.9", "test", NOW);
-  if super::REHEARSAL {
-    assert!(matches!(o.verdict, Ok(Verdict::Current { .. })));
-  } else {
-    assert!(matches!(o.verdict, Ok(Verdict::Available { .. })));
-  }
+  assert!(matches!(o.verdict, Err(Error::Invalid(_))));
   let o = decide(None, (DRYRUN_LIST, DRYRUN_SIG), &t, "0.1.0", "test", NOW);
-  assert!(matches!(o.verdict, Ok(Verdict::Current { .. })));
+  if super::REHEARSAL {
+    assert!(matches!(o.verdict, Err(Error::Invalid(_))));
+  } else {
+    assert!(matches!(o.verdict, Ok(Verdict::Current { .. })));
+  }
 }
 
 // ---- What the page hears ----
@@ -638,7 +646,7 @@ fn the_signing_tools_dry_run_verifies_under_the_test_key_only() {
 fn a_newer_release_is_reported_with_where_to_get_it_and_nothing_to_download() {
   let t = test_trust();
   let (json, sig) = signed(5, "2026-11-14T12:00:00Z");
-  let n = notice(&decide(None, (&json, &sig), &t, "0.1.0", "stable", NOW).verdict);
+  let n = notice(&decide(None, (&json, &sig), &t, SAMPLE_FIRST, "stable", NOW).verdict);
   assert_eq!(n.event, AVAILABLE);
   assert_eq!(n.payload["version"], SAMPLE_STABLE);
   assert_eq!(
@@ -652,18 +660,18 @@ fn a_newer_release_is_reported_with_where_to_get_it_and_nothing_to_download() {
   );
   assert_eq!(n.payload["urgent"], false);
   assert_eq!(n.payload["files"], serde_json::json!([]));
-  let n = notice(&decide(None, (&json, &sig), &t, "0.2.0", "stable", NOW).verdict);
+  let n = notice(&decide(None, (&json, &sig), &t, SAMPLE_STABLE, "stable", NOW).verdict);
   assert_eq!(n.event, NOT_AVAILABLE);
-  assert_eq!(n.payload["version"], "0.2.0");
+  assert_eq!(n.payload["version"], SAMPLE_STABLE);
   // Refused and stale lists: an error the page can tell apart.
   let other = sign_with(&OTHER_SECRET, DOMAIN, &json);
-  let n = notice(&decide(None, (&json, &other), &t, "0.1.0", "stable", NOW).verdict);
+  let n = notice(&decide(None, (&json, &other), &t, SAMPLE_FIRST, "stable", NOW).verdict);
   assert_eq!(
     (n.event, n.payload["kind"].as_str()),
     (ERROR, Some("refused"))
   );
   let (old, old_sig) = signed(6, "2026-08-01T00:00:00Z");
-  let n = notice(&decide(None, (&old, &old_sig), &t, "0.2.0", "stable", NOW).verdict);
+  let n = notice(&decide(None, (&old, &old_sig), &t, SAMPLE_STABLE, "stable", NOW).verdict);
   assert_eq!(
     (n.event, n.payload["kind"].as_str()),
     (ERROR, Some("stale"))
@@ -798,7 +806,7 @@ fn a_missing_list_is_a_quiet_could_not_check_and_keeps_the_floor() {
   let dir = temp_dir("missing");
   let (json, sig) = signed(5, "2026-11-14T12:00:00Z");
   store(&dir, &Held::verify(&json, &sig, &t).unwrap()).unwrap();
-  let answer = check_fetched(&dir, fetched, &t, "0.1.0", "stable", NOW);
+  let answer = check_fetched(&dir, fetched, &t, SAMPLE_FIRST, "stable", NOW);
   assert!(matches!(answer, Err(Error::Unavailable(_))));
   assert_eq!(load_held(&dir, &t).unwrap().feed.sequence, 5);
   let n = notice(&answer);
@@ -838,14 +846,21 @@ fn a_published_list_is_fetched_verified_and_kept() {
   });
   let t = test_trust();
   let dir = temp_dir("published");
-  let answer = check_fetched(&dir, LOCAL.fetch(&url), &t, "0.1.0", "stable", NOW);
+  let answer = check_fetched(&dir, LOCAL.fetch(&url), &t, SAMPLE_FIRST, "stable", NOW);
   assert!(matches!(answer, Ok(Verdict::Available { .. })));
   assert_eq!(hits.lock().unwrap().len(), 2);
   assert_eq!(load_held(&dir, &t).unwrap().feed.sequence, 5);
   // Desktop's own trust accepts this pair only in a rehearsal.
   let other = temp_dir("published-desktop");
   let desktop = Trust::desktop();
-  let answer = check_fetched(&other, LOCAL.fetch(&url), &desktop, "0.1.0", "stable", NOW);
+  let answer = check_fetched(
+    &other,
+    LOCAL.fetch(&url),
+    &desktop,
+    SAMPLE_FIRST,
+    "stable",
+    NOW,
+  );
   if super::REHEARSAL {
     assert!(matches!(answer, Ok(Verdict::Available { .. })));
     assert_eq!(load_held(&other, &desktop).unwrap().feed.sequence, 5);
@@ -866,7 +881,7 @@ fn requests_share_one_fetch_per_interval_even_at_once() {
   let start = Instant::now();
   let clock = Mutex::new(start);
   let now = || *clock.lock().unwrap();
-  let check = || check_fetched(&dir, LOCAL.fetch(&url), &t, "0.1.0", "stable", NOW);
+  let check = || check_fetched(&dir, LOCAL.fetch(&url), &t, SAMPLE_FIRST, "stable", NOW);
   // Eight requests at once, then a reload loop: one fetch.
   std::thread::scope(|s| {
     for _ in 0..8 {
@@ -935,7 +950,7 @@ fn a_matching_pair_is_verified_and_used() {
     &dir,
     LOCAL.fetch(&url),
     &test_trust(),
-    "0.1.0",
+    SAMPLE_FIRST,
     "stable",
     NOW,
   );
@@ -965,7 +980,7 @@ fn a_mixed_pair_is_fetched_again_past_the_caches_then_used() {
     &dir,
     LOCAL.fetch(&url),
     &test_trust(),
-    "0.1.0",
+    SAMPLE_FIRST,
     "stable",
     NOW,
   );
@@ -992,7 +1007,7 @@ fn a_pair_mixed_forever_is_a_quiet_unavailable_never_a_refusal() {
   let (held_json, held_sig) = signed(5, "2026-11-14T12:00:00Z");
   store(&dir, &Held::verify(&held_json, &held_sig, &t).unwrap()).unwrap();
   let started = Instant::now();
-  let answer = check_fetched(&dir, LOCAL.fetch(&url), &t, "0.1.0", "stable", NOW);
+  let answer = check_fetched(&dir, LOCAL.fetch(&url), &t, SAMPLE_FIRST, "stable", NOW);
   assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");
   assert_eq!(notice(&answer).payload["kind"], "unavailable");
   assert_eq!(load_held(&dir, &t).unwrap().feed.sequence, 5);
@@ -1015,19 +1030,19 @@ fn without_pair_headers_the_pair_is_verified_as_before() {
   // Neither answer names a pair: used, and verified.
   let (url, log) = serve_pairs(json.clone(), sig.clone(), |_| (None, None));
   let dir = temp_dir("pair-absent");
-  let answer = check_fetched(&dir, LOCAL.fetch(&url), &t, "0.1.0", "stable", NOW);
+  let answer = check_fetched(&dir, LOCAL.fetch(&url), &t, SAMPLE_FIRST, "stable", NOW);
   assert!(matches!(answer, Ok(Verdict::Available { .. })));
   assert_eq!(log.lock().unwrap().len(), 2);
   // A bad signature with no pair headers is refused, as today.
   let bad = sign_with(&OTHER_SECRET, DOMAIN, &json);
   let (url, _) = serve_pairs(json.clone(), bad.clone(), |_| (None, None));
   assert!(matches!(
-    check_fetched(&dir, LOCAL.fetch(&url), &t, "0.1.0", "stable", NOW),
+    check_fetched(&dir, LOCAL.fetch(&url), &t, SAMPLE_FIRST, "stable", NOW),
     Err(Error::UnknownKey(_))
   ));
   // And with matching headers.
   let (url, _) = serve_pairs(json.clone(), bad, |_| (Some("cafe"), Some("cafe")));
-  let refused = check_fetched(&dir, LOCAL.fetch(&url), &t, "0.1.0", "stable", NOW);
+  let refused = check_fetched(&dir, LOCAL.fetch(&url), &t, SAMPLE_FIRST, "stable", NOW);
   assert!(matches!(refused, Err(Error::UnknownKey(_))));
   assert_eq!(notice(&refused).payload["kind"], "refused");
   // Only one answer names a pair: mixed.
@@ -1438,7 +1453,7 @@ fn a_newer_list_kept_is_said_once_with_its_pq_key() {
   let lines = Mutex::new(Vec::<String>::new());
   let log = |line: &str| lines.lock().unwrap().push(line.to_string());
   let check = |pair: (Vec<u8>, Vec<u8>)| {
-    check_fetched_with_log(&dir, Ok(pair), &t, "0.1.0", "stable", NOW, &log)
+    check_fetched_with_log(&dir, Ok(pair), &t, SAMPLE_FIRST, "stable", NOW, &log)
   };
   let first = signed(5, "2026-11-14T12:00:00Z");
   assert!(matches!(
@@ -1545,7 +1560,7 @@ fn a_list_without_a_cosignature_is_refused() {
   verify_ecdsa(&json, &sig, &t).unwrap();
   assert_eq!(verify(&json, &sig, &t).unwrap_err(), Error::PqAbsent);
   assert_eq!(Held::verify(&json, &sig, &t).unwrap_err(), Error::PqAbsent);
-  let o = decide(None, (&json, &sig), &t, "0.1.0", "stable", NOW);
+  let o = decide(None, (&json, &sig), &t, SAMPLE_FIRST, "stable", NOW);
   assert_eq!(o.verdict.clone().unwrap_err(), Error::PqAbsent);
   assert!(o.keep.is_none());
   assert_eq!(
@@ -1555,7 +1570,7 @@ fn a_list_without_a_cosignature_is_refused() {
   let dir = temp_dir("pq-absent");
   let lines = Mutex::new(Vec::<String>::new());
   let log = |line: &str| lines.lock().unwrap().push(line.to_string());
-  let answer = check_fetched_with_log(&dir, Ok((json, sig)), &t, "0.1.0", "stable", NOW, &log);
+  let answer = check_fetched_with_log(&dir, Ok((json, sig)), &t, SAMPLE_FIRST, "stable", NOW, &log);
   assert_eq!(answer.unwrap_err(), Error::PqAbsent);
   assert!(load_held(&dir, &t).is_none());
   assert!(lines.lock().unwrap().is_empty());
@@ -1646,9 +1661,17 @@ fn a_malformed_cosignature_is_refused() {
   let lines = Mutex::new(Vec::new());
   let json = with_member(&body, "");
   let sig = sign_with(&TEST_SECRET, DOMAIN, &json);
-  let answer = check_fetched_with_log(&dir, Ok((json, sig)), &t, "0.1.0", "stable", NOW, &|line| {
-    lines.lock().unwrap().push(line.to_string());
-  });
+  let answer = check_fetched_with_log(
+    &dir,
+    Ok((json, sig)),
+    &t,
+    SAMPLE_FIRST,
+    "stable",
+    NOW,
+    &|line| {
+      lines.lock().unwrap().push(line.to_string());
+    },
+  );
   assert_eq!(answer.unwrap_err(), empty);
   assert!(lines.lock().unwrap()[0].contains("pq_signatures holds 0 entries"));
   assert!(!held_path(&dir).exists());
@@ -1685,7 +1708,7 @@ fn a_verified_cosignature_is_taken() {
   let dir = temp_dir("pq-taken");
   let lines = Mutex::new(Vec::<String>::new());
   let log = |line: &str| lines.lock().unwrap().push(line.to_string());
-  let answer = check_fetched_with_log(&dir, Ok((json, sig)), &t, "0.1.0", "stable", NOW, &log);
+  let answer = check_fetched_with_log(&dir, Ok((json, sig)), &t, SAMPLE_FIRST, "stable", NOW, &log);
   assert!(matches!(answer, Ok(Verdict::Available { sequence: 5, .. })));
   assert_eq!(load_held(&dir, &t).unwrap().feed.sequence, 5);
   let verified = format!(
@@ -1721,11 +1744,11 @@ fn a_held_list_without_a_cosignature_is_not_held() {
   assert!(held_error_line(&Error::PqAbsent).contains("Waiting for a newer verified list"));
   // No list reachable: "couldn't check", as with no list at all.
   let unreachable = Err(Error::Unavailable("releases.json: HTTP 404".into()));
-  let answer = check_fetched(&dir, unreachable, &t, "0.1.0", "stable", NOW);
+  let answer = check_fetched(&dir, unreachable, &t, SAMPLE_FIRST, "stable", NOW);
   assert_eq!(notice(&answer).payload["kind"], "unavailable");
   // The same list again: refused, and nothing replaced.
   let again = Ok((old.clone(), old_sig.clone()));
-  let answer = check_fetched(&dir, again, &t, "0.1.0", "stable", NOW);
+  let answer = check_fetched(&dir, again, &t, SAMPLE_FIRST, "stable", NOW);
   assert_eq!(answer.clone().unwrap_err(), Error::PqAbsent);
   assert_eq!(std::fs::read(&path).unwrap(), envelope(&old, &old_sig));
   let f = status::Facts {
@@ -1744,7 +1767,7 @@ fn a_held_list_without_a_cosignature_is_not_held() {
   // a same-sequence co-signed list can replace it or trigger a download.
   for seq in [8, 9] {
     let incoming = signed(seq, "2026-11-14T12:00:00Z");
-    let answer = check_fetched(&dir, Ok(incoming), &t, "0.1.0", "stable", NOW);
+    let answer = check_fetched(&dir, Ok(incoming), &t, SAMPLE_FIRST, "stable", NOW);
     if seq == 8 {
       assert_eq!(answer, Err(Error::RolledBack(9, 8)));
     } else {
@@ -1768,7 +1791,7 @@ fn a_held_list_without_a_cosignature_is_not_held() {
   }
   // A newer co-signed list is kept in its place.
   let newer = signed(10, "2026-11-14T12:00:00Z");
-  let answer = check_fetched(&dir, Ok(newer), &t, "0.1.0", "stable", NOW);
+  let answer = check_fetched(&dir, Ok(newer), &t, SAMPLE_FIRST, "stable", NOW);
   assert!(matches!(
     answer,
     Ok(Verdict::Available { sequence: 10, .. })
@@ -1788,7 +1811,7 @@ fn an_unauthenticated_legacy_sequence_cannot_set_the_floor() {
   std::fs::write(&path, envelope(&old, &wrong_sig)).unwrap();
   assert_eq!(read_held(&dir, &t).unwrap_err(), Error::BadSignature);
   let pair = signed(8, "2026-11-14T12:00:00Z");
-  check_fetched(&dir, Ok(pair), &t, "0.1.0", "stable", NOW).unwrap();
+  check_fetched(&dir, Ok(pair), &t, SAMPLE_FIRST, "stable", NOW).unwrap();
   assert_eq!(load_held(&dir, &t).unwrap().feed.sequence, 8);
   std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1798,7 +1821,7 @@ fn only_transport_failures_and_replays_can_download_from_a_verified_held_list_af
   let (json, sig) = signed(8, "2026-11-14T12:00:00Z");
   let feed = Held::verify(&json, &sig, &test_trust()).unwrap().feed;
   for answer in [
-    assess(&feed, "0.1.0", "stable", NOW),
+    assess(&feed, SAMPLE_FIRST, "stable", NOW),
     Err(Error::Unavailable("timed out".into())),
     Err(Error::Unavailable("mixed pair".into())),
     Err(Error::RolledBack(8, 7)),
@@ -1829,7 +1852,7 @@ fn the_saved_floor_survives_refusals_and_a_failed_replacement() {
   let published = "2026-11-14T12:00:00Z";
   let log = Mutex::new(Vec::new());
   let check = |pair| {
-    check_fetched_with_log(&dir, Ok(pair), &t, "0.1.0", "stable", NOW, &|s| {
+    check_fetched_with_log(&dir, Ok(pair), &t, SAMPLE_FIRST, "stable", NOW, &|s| {
       log.lock().unwrap().push(s.to_string());
     })
   };
@@ -1871,7 +1894,7 @@ fn the_cache_is_bounded_and_io_errors_do_not_reset_the_floor() {
   let (json, sig) = signed(8, "2026-11-14T12:00:00Z");
   let previous = Held::verify(&json, &sig, &t).unwrap().feed;
   let incoming = signed(9, "2026-11-14T12:00:00Z");
-  let failed = check_fetched(&dir, Ok(incoming), &t, "0.1.0", "stable", NOW);
+  let failed = check_fetched(&dir, Ok(incoming), &t, SAMPLE_FIRST, "stable", NOW);
   assert_eq!(failed, Err(error));
   // Even if the floor becomes readable just after the failed check.
   assert!(download_feed(&failed, Some(previous)).is_none());

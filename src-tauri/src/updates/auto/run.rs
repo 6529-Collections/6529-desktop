@@ -85,18 +85,28 @@ impl Updater<'_> {
   /// until the user turns them on (review note 13). Both are logged.
   pub fn load(&self) -> State {
     let read = |p: &Path| -> Option<Result<State, String>> {
-      let b = std::fs::read(p).ok()?;
+      let b = match std::fs::read(p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(Err(e.to_string())),
+      };
       Some(serde_json::from_slice(&b).map_err(|e| e.to_string()))
     };
     match read(&self.state_path()) {
-      None => State::default(),
+      None if read(&self.backup_path()).is_none() => State::default(),
+      None => State {
+        auto: false,
+        ..read(&self.backup_path())
+          .and_then(Result::ok)
+          .unwrap_or_default()
+      },
       Some(Ok(s)) => s,
       Some(Err(e)) => match read(&self.backup_path()) {
         Some(Ok(s)) => {
           (self.log)(&format!(
             "the update state is damaged ({e}); the last good copy is used"
           ));
-          s
+          State { auto: false, ..s }
         }
         _ => {
           (self.log)(&format!(
@@ -191,10 +201,18 @@ impl Updater<'_> {
         Ok(_) => why.to_string(),
       }),
       Step::Wait(t) => Outcome::Waiting(t),
-      Step::Ready => ready.map_or_else(
-        || Outcome::Nothing("nothing downloaded".into()),
-        Outcome::Ready,
-      ),
+      Step::Ready => {
+        if let Ok(p) = &plan {
+          if let Err(e) = self.verify_recovery(p, &self.load()) {
+            let _ = self.edit(|s| s.ready = None);
+            return Outcome::Failed(e);
+          }
+        }
+        ready.map_or_else(
+          || Outcome::Nothing("nothing downloaded".into()),
+          Outcome::Ready,
+        )
+      }
       Step::Download => match plan.as_ref() {
         Ok(p) => {
           let result = self.download(p, progress);
@@ -262,6 +280,24 @@ impl Updater<'_> {
   /// Installs the ready installer now (`relaunch`: "Restart to update";
   /// without: at quit). The caller quits the app right after Ok on
   /// Windows, and restarts it on macOS when `relaunch`.
+  fn verify_recovery(&self, plan: &Plan, s: &State) -> Result<(), String> {
+    if plan.back == Back::Yes && self.platform == Some(Platform::WindowsX64) {
+      let wb = s.way_back.clone().ok_or("the way back is not kept")?;
+      if !plan
+        .from_file
+        .as_ref()
+        .is_some_and(|f| wb.is(&plan.from, f))
+      {
+        return Err("the kept way back is not the list's installer of the running release".into());
+      }
+      let wp = self.way_back_dir().join(&wb.name);
+      if !still_matches(&wp, wb.size, &wb.sha256) || self.check.installer(&wp).is_err() {
+        return Err("the way back changed since it was checked".into());
+      }
+    }
+    Ok(())
+  }
+
   pub fn install(&self, feed: &Feed, now: u64, relaunch: bool) -> Result<String, String> {
     let plan = self.plan(feed, now).map_err(|n| n.to_string())?;
     let s = self.load();
@@ -280,20 +316,7 @@ impl Updater<'_> {
     }
     self.check.installer(&path)?;
     self.apply.can_install()?;
-    if plan.back == Back::Yes && self.platform == Some(Platform::WindowsX64) {
-      let wb = s.way_back.clone().ok_or("the way back is not kept")?;
-      if !plan
-        .from_file
-        .as_ref()
-        .is_some_and(|f| wb.is(&plan.from, f))
-      {
-        return Err("the kept way back is not the list's installer of the running release".into());
-      }
-      let wp = self.way_back_dir().join(&wb.name);
-      if !still_matches(&wp, wb.size, &wb.sha256) || self.check.installer(&wp).is_err() {
-        return Err("the way back changed since it was checked".into());
-      }
-    }
+    self.verify_recovery(&plan, &s)?;
     self
       .edit(|s| s.begin_install(&plan, now))?
       .ok_or("an install is under way, or this release was refused")?;
@@ -337,7 +360,11 @@ impl Updater<'_> {
   /// checked against the list held now (`feed`). `Ok(true)`: the way back
   /// started; the app must quit (Windows) or restart (macOS).
   pub fn at_start(&self, feed: Option<&Feed>, now: u64) -> Result<bool, String> {
-    let _ = self.apply.repair();
+    if let Err(error) = self.apply.repair() {
+      (self.log)(&format!(
+        "could not prepare the older recovery copy ({error})"
+      ));
+    }
     let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut s = self.load();
     let wb_path = s
@@ -462,20 +489,17 @@ impl Updater<'_> {
     };
     let me = policy::own_on(feed, &self.running, self.channel);
     let cur = Version::parse(&me.current).ok();
-    let newest = feed
-      .releases
-      .iter()
-      .filter(|r| policy::visible(r, crate::updates::REHEARSAL))
-      .filter(|r| r.channel == crate::updates::feed::STABLE || r.channel == me.channel)
-      .max_by(|a, b| a.version().cmp(&b.version()))
-      .filter(|r| cur.as_ref().is_some_and(|c| r.version() > *c));
-    f.newer = newest.map(|r| (r.version.clone(), r.is_urgent()));
-    if let Some(r) = newest {
-      f.notes = Some(r.notes.clone());
-      f.notes_url = r
-        .notes_url
-        .clone()
-        .filter(|u| crate::updates::feed::https(u) && !u.contains(char::is_whitespace));
+    use crate::updates::check::{assess_with, Verdict};
+    match assess_with(feed, &self.running, self.channel, now, self.platform) {
+      Ok(Verdict::Available { release, .. }) => {
+        f.newer = Some((release.version.clone(), release.is_urgent()));
+        f.notes = Some(release.notes);
+        f.notes_url = release
+          .notes_url
+          .filter(|u| crate::updates::feed::https(u) && !u.contains(char::is_whitespace));
+      }
+      Ok(Verdict::Current { .. }) => {}
+      Err(err) => f.checked = Some(Err(err)),
     }
     f.unsafe_reason = feed
       .unsafe_versions
@@ -501,9 +525,19 @@ impl Updater<'_> {
         .running_build()
         .err()
         .or_else(|| self.apply.can_install().err())
-        .or_else(|| match self.plan(feed, now) {
-          Err(Nothing::NotNewer) | Ok(_) => None,
-          Err(n) => Some(n.to_string()),
+        .or_else(|| {
+          if self.platform.is_none() {
+            return Some("Download this update manually".into());
+          }
+          let s = self.load();
+          let p = self.plan(feed, now).ok()?;
+          let r = s.ready.as_ref()?;
+          if !r.is(&p.version, &p.file)
+            || !still_matches(&self.staging().join(&r.name), r.size, &r.sha256)
+          {
+            return Some("The downloaded update needs to be checked again".into());
+          }
+          self.verify_recovery(&p, &s).err()
         });
     }
     f

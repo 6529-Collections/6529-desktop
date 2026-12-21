@@ -17,6 +17,11 @@ without the release inputs.
 A release build needs access to the pinned Core build. The public host
 tests use a sample website and run without that input.
 
+[The release driver](../packaging/release-signed.sh) combines the Windows,
+macOS and Linux build records. The Windows and macOS signing steps run
+separately from the public checks. The driver checks the finished files
+and records their digests, source and component versions in `release.json`.
+
 ## Windows
 
 [The Windows packager](../packaging/build-windows.sh) builds a 64-bit

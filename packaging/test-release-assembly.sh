@@ -45,7 +45,9 @@ assemble() {
     printf '# packages (dpkg-query)\r\nlibwebkit2gtk-4.1-0 2.50.0\r\n' > "$linux_inputs/bundle-facts.linux.txt"
   fi
   "$py" -I -c 'import json, sys
-facts = {"desktop_commit": "3" * 40, "version": "0.1.0-rc.6", "windows": {"files": []}}
+facts = {"desktop_commit": "3" * 40, "version": "0.1.0-rc.6", "windows": {"files": []},
+         "node": {"version": "v24.24.0"}, "engine":{"version":"0.1.0", "commit":"e"*40},
+         "web_bundle":{"windows":{"source":{"website_commit":"4"*40,"next_version":"16","website_tree_sha256":"5"*64}}}}
 if sys.argv[2]:
     facts["macos"] = {"dmg": {"name": sys.argv[2], "sha256": "u" * 64, "size": 18}}
 json.dump(facts, open(sys.argv[1], "w"))' "$(native_path "$c/work/build-info.json")" "$dmg"
@@ -110,7 +112,13 @@ cmp -s "$out/$appimage_name" "$work/linux/release-linux/linux/$appimage_name" ||
   || fail "linux: release.json lists $(release_files "$out")"
 ok "the AppImage is in the release, SHA256SUMS and release.json's files"
 "$py" -I -c 'import hashlib, json, sys
-d = json.load(open(sys.argv[1]))["linux"]
+release = json.load(open(sys.argv[1]))
+assert release["source_url"].endswith("/" + release["commit"])
+for f in release["release"]["files"]:
+    parts = release["components_by_installer"][f["name"]]
+    assert parts["sha256"] == f["sha256"] and parts["node"] == "v24.24.0"
+    assert parts["website"] == "4"*40 and parts["core"]["commit"] == "e"*40
+d = release["linux"]
 a = d["appimage"]
 want = hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest()
 ok = (a["name"] == sys.argv[3] and a["sha256"] == want and a["size"] == 15 and d["signed"] is False
@@ -139,7 +147,7 @@ ok "the block stops at its first failing line"
 # release's build. <case> sets up $work/li-<case>; run it with check_linux.
 echo "build_info.py linux"
 commit="$(printf '4%.0s' $(seq 1 40))"
-web_source='{"commit": "w1", "network_move_env": {"NEXT_PUBLIC_CHAIN_NETWORK_ID": "0xab"}, "built_at": "2026-12-01T00:00:00Z"}'
+web_source='{"website_commit":"1111111111111111111111111111111111111111","website_clean":true,"website_repository":"6529-Collections/6529seize-frontend","website_uncommitted_merges":[],"website_tree_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","wallet_fixtures":{"test":"test"},"next_build_id":"sample", "network_move_env": {"NEXT_PUBLIC_CHAIN_NETWORK_ID": "0xab"}, "built_at": "2026-12-01T00:00:00Z"}'
 linux_case() { # <case> <AppImage name> <AppImage bytes: elf|text> <Linux desktop_commit>
   local d="$work/li-$1"
   mkdir -p "$d/in/linux"
@@ -148,10 +156,10 @@ src = json.loads(sys.argv[3])
 facts = {"version": "0.1.0-rc.6", "identity": "production", "identifier": "io.6529.desktop",
          "desktop_commit": sys.argv[2], "desktop_dirty": False,
          "engine": {"commit": "e" * 40}, "node": {"version": "v24.22.3"}, "update_channel": "stable",
-         "web_bundle": {"windows": {"source": src}, "macos": {"source": dict(src, built_at="2026-12-02T00:00:00Z")}}}
+         "web_bundle": {"windows": {"source": src}, "macos": {"source": dict(src)}}}
 json.dump(facts, open(sys.argv[1], "w"))' "$(native_path "$d/build-info.json")" "$commit" "$web_source"
   "$py" -I -c 'import json, sys
-src = dict(json.loads(sys.argv[3]), built_at="2026-12-03T00:00:00Z")
+src = json.loads(sys.argv[3])
 json.dump({"desktop_commit": sys.argv[2], "desktop_dirty": False, "identity": "production",
            "engine_commit": "e" * 40, "node_version": "v24.22.3", "update_channel": "stable",
            "web_bundle": src, "built_at": "2026-12-07T12:00:00Z"}, open(sys.argv[1], "w"))' \
@@ -219,7 +227,7 @@ ok "the AppImage's .sha256 must be there and name it"
 
 linux_case web "$appimage_name" elf "$commit"
 "$py" -I -c 'import json, sys
-p = sys.argv[1]; d = json.load(open(p)); d["web_bundle"]["commit"] = "w2"; json.dump(d, open(p, "w"))' \
+p = sys.argv[1]; d = json.load(open(p)); d["web_bundle"]["website_tree_sha256"] = "b" * 64; json.dump(d, open(p, "w"))' \
   "$(native_path "$work/li-web/in/build-info.linux.json")"
 check_linux web
 [ "$status" -ne 0 ] && [[ "$out" == *"another source"* ]] || fail "another web source is not refused: $out"

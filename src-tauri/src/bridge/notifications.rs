@@ -4,7 +4,7 @@
 // setBadge, like Electron's `notifications:show` / `notifications:set-badge`.
 //
 // - Notifications are native: Windows toasts (WinRT, `windows` crate) and
-//   macOS user notifications (mac-notification-sys). Clicking one restores and
+//   macOS user notifications (Notification Center). Clicking one restores and
 //   focuses the main window and emits `notification-navigate` with
 //   `{ path, targetAddress, targetProfileId, targetProfileHandle }`, which the
 //   page receives through `window.api.onNotificationNavigate`. Each
@@ -247,6 +247,7 @@ pub fn toast_xml(title: &str, body: &str, launch: &str) -> String {
 
 pub struct NotificationState {
   shown: Mutex<Shown>,
+  pending: Mutex<HashSet<String>>,
   clicks: Mutex<Clicks>,
   badge: Mutex<u32>,
 }
@@ -255,6 +256,7 @@ pub struct NotificationState {
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   app.manage(NotificationState {
     shown: Mutex::new(Shown::default()),
+    pending: Mutex::default(),
     clicks: Mutex::new(Clicks::default()),
     badge: Mutex::new(0),
   });
@@ -262,6 +264,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   {
     // Fails harmlessly when the app is not bundled (dev runs).
     let _ = mac_notification_sys::set_application(&app.config().identifier);
+    mac::install(app)?;
   }
   Ok(())
 }
@@ -291,20 +294,83 @@ pub fn notifications_show(
   navigation_context: Option<NavigationContext>,
 ) -> Result<(), String> {
   let ctx = navigation_context.unwrap_or_default();
-  let state = app.state::<NotificationState>();
+  let key = notification_key(&id, &ctx);
+  if key.len() > 512
+    || redirect_path.as_ref().is_some_and(|p| p.len() > 4096)
+    || [
+      &ctx.target_address,
+      &ctx.target_profile_handle,
+      &ctx.target_profile_id,
+    ]
+    .iter()
+    .any(|v| v.as_ref().is_some_and(|s| s.len() > 256))
   {
-    let mut shown = state
-      .shown
-      .lock()
-      .map_err(|_| "notifications unavailable")?;
-    if !shown.first_time(notification_key(&id, &ctx)) {
-      return Ok(());
-    }
+    return Err("Notification details are too long".into());
   }
+  let Some(delivery) = Delivery::reserve(&app, key)? else {
+    return Ok(());
+  };
   let title = truncate(title.as_deref().unwrap_or(""), MAX_TITLE_CHARS);
   let body = truncate(body.as_deref().unwrap_or(""), MAX_BODY_CHARS);
   let payload = navigate_payload(redirect_path.as_deref(), &ctx);
-  show_native(&app, &title, &body, payload)
+  show_native(&app, &title, &body, payload, delivery)
+}
+
+// Each queued request owns a slot until delivery. Dropping a failed request
+// releases its key, including when a notification worker exits.
+struct Delivery {
+  app: AppHandle,
+  key: String,
+}
+
+impl Delivery {
+  fn reserve(app: &AppHandle, key: String) -> Result<Option<Self>, String> {
+    let state = app.state::<NotificationState>();
+    let mut pending = state
+      .pending
+      .lock()
+      .map_err(|_| "notifications unavailable")?;
+    if pending.contains(&key)
+      || state
+        .shown
+        .lock()
+        .map_err(|_| "notifications unavailable")?
+        .keys
+        .contains(&key)
+    {
+      return Ok(None);
+    }
+    if pending.len() >= 32 {
+      return Err("Too many pending notifications".into());
+    }
+    pending.insert(key.clone());
+    Ok(Some(Self {
+      app: app.clone(),
+      key,
+    }))
+  }
+
+  fn delivered(&self) {
+    self
+      .app
+      .state::<NotificationState>()
+      .shown
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .first_time(self.key.clone());
+  }
+}
+
+impl Drop for Delivery {
+  fn drop(&mut self) {
+    self
+      .app
+      .state::<NotificationState>()
+      .pending
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .remove(&self.key);
+  }
 }
 
 /// PowerShell's AppUserModelID, for debug builds without an installer.
@@ -313,7 +379,13 @@ const POWERSHELL_APP_ID: &str =
   "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 #[cfg(windows)]
-fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Result<(), String> {
+fn show_native(
+  app: &AppHandle,
+  title: &str,
+  body: &str,
+  payload: Value,
+  delivery: Delivery,
+) -> Result<(), String> {
   use windows::core::HSTRING;
   use windows::Data::Xml::Dom::XmlDocument;
   use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -339,37 +411,113 @@ fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Resu
   let toast = ToastNotification::CreateToastNotification(&doc).map_err(fail)?;
   ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
     .and_then(|notifier| notifier.Show(&toast))
-    .map_err(fail)
-}
-
-#[cfg(target_os = "macos")]
-fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Result<(), String> {
-  let click_app = app.clone();
-  let (title, body) = (title.to_string(), body.to_string());
-  // send() with wait_for_click blocks until the notification is clicked or
-  // dismissed, so it runs on its own thread.
-  std::thread::spawn(move || {
-    let response = mac_notification_sys::Notification::new()
-      .title(&title)
-      .message(&body)
-      .wait_for_click(true)
-      .send();
-    match response {
-      Ok(mac_notification_sys::NotificationResponse::Click) => on_click(&click_app, payload),
-      Ok(_) => {}
-      Err(err) => {
-        crate::web_server::log_host(&click_app, &format!("could not show notification: {err}"))
-      }
-    }
-  });
+    .map_err(fail)?;
+  delivery.delivered();
   Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn show_native(
+  app: &AppHandle,
+  title: &str,
+  body: &str,
+  payload: Value,
+  delivery: Delivery,
+) -> Result<(), String> {
+  let id = app
+    .state::<NotificationState>()
+    .clicks
+    .lock()
+    .map_err(|_| "notifications unavailable")?
+    .remember(payload);
+  let (title, body) = (title.to_string(), body.to_string());
+  app
+    .run_on_main_thread(move || {
+      mac::show(&id, &title, &body);
+      // Notification Center now owns the banner. An unanswered banner
+      // consumes neither a delivery slot nor a waiting thread.
+      delivery.delivered();
+    })
+    .map_err(|_| "Could not queue the notification".into())
+}
+
+// Keep the existing NSUserNotification API and app identity. A single
+// delegate receives clicks for all banners through the bounded click map.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+mod mac {
+  use objc2::rc::Retained;
+  use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+  use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+  use objc2_foundation::{
+    NSString, NSUserNotification, NSUserNotificationCenter, NSUserNotificationCenterDelegate,
+  };
+  use tauri::AppHandle;
+
+  define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "Desktop6529NotificationDelegate"]
+    #[ivars = AppHandle]
+    struct NotificationDelegate;
+
+    unsafe impl NSObjectProtocol for NotificationDelegate {}
+
+    unsafe impl NSUserNotificationCenterDelegate for NotificationDelegate {
+      #[unsafe(method(userNotificationCenter:shouldPresentNotification:))]
+      fn should_present(
+        &self,
+        _center: &NSUserNotificationCenter,
+        _note: &NSUserNotification,
+      ) -> bool {
+        true
+      }
+
+      #[unsafe(method(userNotificationCenter:didActivateNotification:))]
+      fn activated(&self, center: &NSUserNotificationCenter, note: &NSUserNotification) {
+        if let Some(id) = note.identifier() {
+          let app = self.ivars();
+          super::on_click(app, super::click_payload(app, &id.to_string()));
+          center.removeDeliveredNotification(note);
+        }
+      }
+    }
+  );
+
+  pub(super) fn install(app: &AppHandle) -> Result<(), &'static str> {
+    let mtm = MainThreadMarker::new().ok_or("Notification setup requires the main thread")?;
+    let delegate = mtm.alloc::<NotificationDelegate>().set_ivars(app.clone());
+    // SAFETY: NSObject's designated initializer, on the main thread.
+    let delegate: Retained<NotificationDelegate> = unsafe { msg_send![super(delegate), init] };
+    let center = NSUserNotificationCenter::defaultUserNotificationCenter();
+    // SAFETY: the property is unretained. Keep this one delegate alive
+    // for the life of the process, as for the WebKit navigation delegate.
+    unsafe { center.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+    std::mem::forget(delegate);
+    Ok(())
+  }
+
+  pub(super) fn show(id: &str, title: &str, body: &str) {
+    let note = NSUserNotification::new();
+    note.setIdentifier(Some(&NSString::from_str(id)));
+    note.setTitle(Some(&NSString::from_str(title)));
+    note.setInformativeText(Some(&NSString::from_str(body)));
+    NSUserNotificationCenter::defaultUserNotificationCenter().deliverNotification(&note);
+  }
+}
+
 #[cfg(target_os = "linux")]
-fn show_native(app: &AppHandle, title: &str, body: &str, payload: Value) -> Result<(), String> {
+fn show_native(
+  app: &AppHandle,
+  title: &str,
+  body: &str,
+  payload: Value,
+  delivery: Delivery,
+) -> Result<(), String> {
   linux::show(
     app,
     linux::Request {
+      delivery,
       title: title.to_string(),
       body: body.to_string(),
       payload,
@@ -406,6 +554,7 @@ mod linux {
   pub const KEEP: usize = 200;
 
   pub struct Request {
+    pub(super) delivery: super::Delivery,
     pub title: String,
     pub body: String,
     pub payload: Value,
@@ -480,8 +629,13 @@ mod linux {
     loop {
       loop {
         match rx.try_recv() {
-          Ok(request) => match notify(&conn, &app_name, &request) {
-            Ok(id) => remember(&shown, id, request.payload),
+          Ok(request) => match notify(&conn, &app_name, &request)
+            .or_else(|_| notify(&conn, &app_name, &request))
+          {
+            Ok(id) => {
+              request.delivery.delivered();
+              remember(&shown, id, request.payload)
+            }
             Err(err) => log_host(app, &format!("could not show notification: {err}")),
           },
           Err(TryRecvError::Empty) => break,

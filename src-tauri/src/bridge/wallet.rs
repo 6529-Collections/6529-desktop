@@ -113,6 +113,10 @@ impl<R: Runtime> Host for TauriHost<R> {
     let _ = self.app.emit_to(target, EVENT_STATUS, status);
   }
 
+  fn save_transaction(&self, address: Address, event: Value) {
+    super::auth::save_transaction(&self.app, &crypto::checksum_address(&address), event);
+  }
+
   fn late_transaction(&self, event: Value) {
     let target = EventTarget::webview_window(crate::window::MAIN_LABEL);
     let _ = self.app.emit_to(target, EVENT_LATE_TRANSACTION, event);
@@ -304,11 +308,27 @@ pub fn wallet_request_reopen<R: Runtime>(
 
 /// `window.desktopWallet.status()`.
 #[tauri::command]
-pub fn wallet_request_status<R: Runtime>(
+pub async fn wallet_request_status<R: Runtime>(
   app: AppHandle<R>,
+  acknowledged: Option<String>,
   webview: Webview<R>,
 ) -> Result<Value, String> {
-  Ok(require(&app, &webview)?.status())
+  let f = require(&app, &webview)?;
+  tauri::async_runtime::spawn_blocking(move || {
+    let mut status = f.status();
+    if let Some(hash) = acknowledged {
+      // A new request may already be waiting. Only the matching hash in
+      // the active profile can be acknowledged.
+      let _ = super::auth::active_transaction(&app, Some(&hash));
+    } else if status["pending"] == false {
+      if let Some(event) = super::auth::active_transaction(&app, None) {
+        status["lastTransaction"] = event;
+      }
+    }
+    status
+  })
+  .await
+  .map_err(|_| "Cannot read wallet status".to_owned())
 }
 
 /// `window.desktopWallet.capabilities()`:

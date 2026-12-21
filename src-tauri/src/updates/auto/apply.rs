@@ -20,10 +20,9 @@
 // - macOS: the disk image is mounted read-only, the app inside is checked
 //   (osverify::macos::check_app), copied into the staging folder, checked
 //   again, then exchanged with the installed app in one atomic step
-//   (`renamex_np` with `RENAME_SWAP`, as the validator); checked again; only
-//   then is the old app kept for the way back. The copies live in the
-//   app's private staging folder (same volume), never in Applications. Leftovers of an
-//   install cut short are removed at the next start (`repair`). Not attempted when the app
+//   (`renamex_np` with `RENAME_SWAP`, as the validator), then checked again.
+//   The exchange itself preserves the old app for recovery. Interrupted
+//   updates from older releases are checked at the next start (`repair`). Not attempted when the app
 //   runs from the disk image, from a translocated path, or from a folder
 //   it can't write: the user is told to move it to Applications.
 
@@ -209,20 +208,6 @@ impl MacSwap {
     (o.status.success() && !v.is_empty()).then_some(v)
   }
 
-  /// Removes the incoming copies and a failed app from `dir`.
-  fn sweep(dir: &Path) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-      for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if (name.starts_with(".6529 Desktop update") || name == ".6529 Desktop failed.app")
-          && name.ends_with(".app")
-        {
-          let _ = std::fs::remove_dir_all(e.path());
-        }
-      }
-    }
-  }
-
   fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
     let o = std::process::Command::new(program)
       .args(args)
@@ -270,11 +255,7 @@ impl Apply for MacSwap {
       })
   }
 
-  /// Removes what an install cut short left in the staging folder and
-  /// beside the app: the incoming copy (old per-process names too), a
-  /// failed app, and a disk image still attached at the mount point (seen
-  /// in the macOS rehearsal after the app was killed while it was
-  /// mounted). The kept previous app stays.
+  /// Older builds could leave the last working app under the incoming name.
   fn repair(&self) -> Result<(), String> {
     let mnt = self.staging.join("mnt");
     if mnt.is_dir() {
@@ -284,24 +265,17 @@ impl Apply for MacSwap {
       );
     }
     let app = Self::installed()?;
-    // Killed between the exchange and keeping the old app (seen in the
-    // macOS rehearsal): the incoming name holds the old app. A complete,
-    // valid 6529 app of another version becomes the kept previous app
-    // (the way back) when none is kept; anything else is swept below.
     let incoming = self.incoming(&app);
+    // A partial legacy copy never blocks a start or a new install. Its path
+    // is retired. Keep it untouched if we cannot identify it or if the
+    // previous slot is already occupied.
     let previous = self.previous(&app);
-    if incoming.is_dir() && !previous.exists() {
-      let theirs = Self::version_of(&incoming);
-      if theirs.as_deref().is_some_and(|v| {
-        Self::version_of(&app).as_deref() != Some(v)
-          && super::osverify::macos::check_app(&incoming, v).is_ok()
-      }) {
-        let _ = std::fs::rename(&incoming, &previous);
-      }
-    }
-    Self::sweep(&self.staging.join("apps"));
-    if let Some(parent) = app.parent() {
-      Self::sweep(parent);
+    if incoming.try_exists().map_err(|e| e.to_string())?
+      && !previous.try_exists().map_err(|e| e.to_string())?
+      && Self::version_of(&incoming)
+        .is_some_and(|v| super::osverify::macos::check_app(&incoming, &v).is_ok())
+    {
+      std::fs::rename(&incoming, &previous).map_err(|e| e.to_string())?;
     }
     Ok(())
   }
@@ -309,7 +283,7 @@ impl Apply for MacSwap {
   fn install(&self, dmg: &Path, version: &str, _relaunch: bool) -> Result<(), String> {
     use super::osverify::macos::check_app;
     self.can_install()?;
-    let _ = self.repair();
+    self.repair()?;
     let app = Self::installed()?;
     let mnt = self.staging.join("mnt");
     let _ = Self::run(
@@ -329,11 +303,15 @@ impl Apply for MacSwap {
         dmg.as_os_str(),
       ],
     )?;
-    let new = self.incoming(&app);
+    // This scratch path never holds a running or recovery app, even after
+    // a crash. Older releases used the incoming path for both roles.
+    let new = self.holder(&app).join(".6529 Desktop copying.app");
+    if new.try_exists().map_err(|e| e.to_string())? {
+      std::fs::remove_dir_all(&new).map_err(|e| e.to_string())?;
+    }
     let copied = (|| {
       let inside = mnt.join(Self::APP);
       check_app(&inside, version)?;
-      let _ = std::fs::remove_dir_all(&new);
       Self::run("/usr/bin/ditto", &[inside.as_os_str(), new.as_os_str()])
     })();
     let _ = Self::run("/usr/bin/hdiutil", &["detach".as_ref(), mnt.as_os_str()]);
@@ -341,33 +319,24 @@ impl Apply for MacSwap {
       let _ = std::fs::remove_dir_all(&new);
       return Err(e);
     }
-    // One atomic exchange: the new app at the app's name, the old one at
-    // the incoming name.
-    if let Err(e) = mac_rename::exchange(&new, &app) {
-      let _ = std::fs::remove_dir_all(&new);
-      return Err(e);
-    }
-    if let Err(e) = check_app(&app, version) {
-      // Exchange back: the old app at its name again.
-      let _ = mac_rename::exchange(&new, &app);
-      let _ = std::fs::remove_dir_all(&new);
-      return Err(e);
-    }
-    // Only now is the older kept copy dropped and the old app kept.
+    // Put the checked replacement in the recovery slot before the exchange.
+    // A crash after the swap leaves the old app at its permanent name.
+    let old = Self::version_of(&app).ok_or("Could not read the installed version")?;
+    check_app(&app, &old)?;
     let prev = self.previous(&app);
-    let _ = std::fs::remove_dir_all(&prev);
-    std::fs::rename(&new, &prev)
-      .map_err(|e| format!("the old app couldn't be kept for going back ({e})"))?;
-    Ok(())
+    if prev.try_exists().map_err(|e| e.to_string())? {
+      std::fs::remove_dir_all(&prev).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&new, &prev).map_err(|e| e.to_string())?;
+    checked_swap(&app, &prev, version, &old, mac_rename::exchange, check_app)
   }
 
   fn go_back(&self, _installer: Option<&Path>, version: &str) -> Result<(), String> {
     use super::osverify::macos::check_app;
     let app = Self::installed()?;
     let prev = self.previous(&app);
-    check_app(&prev, version)?;
-    mac_rename::exchange(&prev, &app)?;
-    // `prev` now holds the release that failed.
+    let old = Self::version_of(&app).ok_or("Could not read the installed version")?;
+    checked_swap(&app, &prev, version, &old, mac_rename::exchange, check_app)?;
     let _ = std::fs::remove_dir_all(&prev);
     Ok(())
   }
@@ -376,6 +345,66 @@ impl Apply for MacSwap {
     Self::installed()
       .map(|app| self.previous(&app))
       .is_ok_and(|p| super::osverify::macos::check_app(&p, version).is_ok())
+  }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn checked_swap(
+  app: &Path,
+  other: &Path,
+  target: &str,
+  original: &str,
+  mut exchange: impl FnMut(&Path, &Path) -> Result<(), String>,
+  mut check: impl FnMut(&Path, &str) -> Result<(), String>,
+) -> Result<(), String> {
+  check(other, target)?;
+  exchange(other, app)?;
+  if let Err(error) = check(app, target) {
+    // Both paths must survive even when restoration or verification fails.
+    exchange(other, app).map_err(|e| format!("{error}. Could not restore Desktop ({e})"))?;
+    check(app, original)
+      .map_err(|e| format!("{error}. Could not verify the restored app ({e})"))?;
+    return Err(error);
+  }
+  Ok(())
+}
+
+#[test]
+fn a_failed_swap_checks_restoration_and_propagates_both_failures() {
+  for fail_exchange in [false, true] {
+    let mut swaps = 0;
+    let mut verified = Vec::new();
+    let result = checked_swap(
+      Path::new("live"),
+      Path::new("kept"),
+      "new",
+      "old",
+      |_, _| {
+        swaps += 1;
+        if fail_exchange && swaps == 2 {
+          Err("busy".into())
+        } else {
+          Ok(())
+        }
+      },
+      |p, v| {
+        verified.push(v.to_string());
+        if p == Path::new("live") {
+          Err("check failed".into())
+        } else {
+          Ok(())
+        }
+      },
+    );
+    let message = result.unwrap_err();
+    assert_eq!(swaps, 2);
+    if fail_exchange {
+      assert!(message.contains("busy"));
+      assert_eq!(verified, ["new", "new"]);
+    } else {
+      assert!(message.contains("verify the restored app"));
+      assert_eq!(verified, ["new", "new", "old"]);
+    }
   }
 }
 

@@ -11,8 +11,8 @@
 // `did-navigate` + `did-navigate-in-page` covered, and it only counts entries
 // on the app's own origin, so the built-in start page is never a "back"
 // target. No host commands are needed. Where the Navigation API is missing
-// (older WKWebView), the script falls back to `history.length` for "back"
-// and reports no "forward".
+// (older WKWebView), the script tracks the current and last history entries
+// in session storage.
 //
 // The deep-link half of window.api (onNavigate/offNavigate, navigationReady,
 // onWalletConnection) belongs to the deeplinks lane (deeplink.rs); 22-nav.js

@@ -84,6 +84,7 @@ pub trait Host: Send + Sync {
   /// payload is the checked answer (`{ ok, value }` or `{ ok: false, code,
   /// reason, transactionHash }`) plus `chainId`.
   fn late_transaction(&self, event: Value);
+  fn save_transaction(&self, address: Address, event: Value);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,7 +478,9 @@ impl Forwarder {
     };
     let response = match (answer, &request.transaction) {
       (Answer::Done(response), _) => response,
-      (Answer::Verify(hash), Some(tx)) => self.verify_pending(ticket, tx, start_block, &hash),
+      (Answer::Verify(hash), Some(tx)) => {
+        return self.verify_pending(ticket, tx, start_block, &hash)
+      }
       // Only transaction requests are ever sent a hash.
       (Answer::Verify(_), None) => BridgeResponse::fail(BridgeCode::Failed, "internal"),
     };
@@ -513,6 +516,13 @@ impl Forwarder {
     start_block: Option<u64>,
     hash: &[u8; 32],
   ) -> BridgeResponse {
+    self.host.save_transaction(
+      tx.from,
+      late_event(
+        &verdict_response(Verdict::RpcUnavailable, hash),
+        tx.chain_id,
+      ),
+    );
     self.host.status_changed(self.status());
     self
       .host
@@ -523,6 +533,9 @@ impl Forwarder {
         self.host.log(line)
       });
     let response = verdict_response(verdict, hash);
+    self
+      .host
+      .save_transaction(tx.from, late_event(&response, tx.chain_id));
     let orphaned = {
       let mut inner = self.lock();
       match inner.pending.iter().position(|p| p.ticket == ticket) {
@@ -543,7 +556,11 @@ impl Forwarder {
         }
       }
     };
-    if orphaned {
+    // The site ignores late events while it displays a waiting request.
+    self.host.status_changed(self.status());
+    // Return the checked outcome to the original request. Only the original
+    // profile can receive a later event on the new page.
+    if orphaned && self.host.active_session() == Some(tx.from) {
       self
         .host
         .late_transaction(late_event(&response, tx.chain_id));
@@ -876,6 +893,13 @@ impl Forwarder {
         let inner = self.inner.clone();
         // Off the deep-link handler: the check can take a minute.
         std::thread::spawn(move || {
+          host.save_transaction(
+            check.from,
+            late_event(
+              &verdict_response(Verdict::RpcUnavailable, &hash),
+              check.chain_id,
+            ),
+          );
           let verdict = verifier.verify(&check, &hash, &|line| host.log(line));
           {
             let mut inner = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -896,7 +920,11 @@ impl Forwarder {
             "wallet forwarding: late transaction checked: {}",
             response.label()
           ));
-          host.late_transaction(late_event(&response, check.chain_id));
+          let event = late_event(&response, check.chain_id);
+          host.save_transaction(check.from, event.clone());
+          if host.active_session() == Some(check.from) {
+            host.late_transaction(event);
+          }
         });
         ReturnOutcome::LateTransaction
       }

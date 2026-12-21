@@ -278,9 +278,9 @@ test("the website build records the table before it builds, and the assembler us
   const assembler = read("web/assemble-web-main.cjs");
   assert.match(assembler, /walletTables = builtTableHashes\(webSrc\);/);
   assert.doesNotMatch(assembler, /websiteTableHashes/);
-  // Checked before the output folder is deleted.
+  // Checked before replacing the previous output.
   assert.ok(
     assembler.indexOf("walletTables = builtTableHashes(webSrc);") <
-      assembler.indexOf("fs.rmSync(outDir, { recursive: true, force: true });"),
+      assembler.indexOf("buildSource.promote(outDir, output);"),
   );
 });

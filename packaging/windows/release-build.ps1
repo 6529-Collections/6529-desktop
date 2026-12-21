@@ -1,10 +1,18 @@
 <# Private runner build, assembly and verification; never publishes a release.
    Source and web bundle are pinned; the unchanged engine is reused from the
    verified signed rc.2 installer. All context and outputs remain private. #>
-param([ValidateSet('Inputs', 'Assemble', 'Verify')][string]$Phase = 'Inputs')
+param(
+  [ValidateSet('Inputs', 'Assemble', 'Verify')][string]$Phase = 'Inputs',
+  [string]$SourceCommit = $env:GITHUB_SHA,
+  [string]$AssetDirectory
+)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+# A separate release workflow pins the public source commit explicitly.
+if ($SourceCommit -cnotmatch '^[0-9a-f]{40}$' -or (git -C $Repo rev-parse HEAD) -cne $SourceCommit) {
+  throw 'The release source does not match the checkout'
+}
 $Work = Join-Path $Repo 'target/release-work'
 $Out = Join-Path $Repo 'target/release-output'
 $Downloads = Join-Path $Work 'downloads'
@@ -30,8 +38,9 @@ $EngineVersion = Read-Pin 'engine/ENGINE.pin' 'version'
 if ($EngineCommit -cne '4d2198cd53d01354c675010de4610d49d34142b1' -or $EngineVersion -cne '0.1.0' -or (Read-Pin $InputsPin 'engine_commit') -cne $EngineCommit) { throw 'Signed Windows engine baseline does not match the engine pins' }
 if ($env:GITHUB_OUTPUT) { "version=$Version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT }
 function Assert-ReleaseFacts($Facts, $Web) {
-  if ($Facts.version -cne $Version -or $Facts.desktop_dirty -isnot [bool] -or $Facts.desktop_dirty -or
-      $Facts.desktop_commit -cne $env:GITHUB_SHA -or $Facts.identity -cne 'production' -or $Facts.update_channel -cne 'stable' -or
+  if ($Facts.node.version -cne ('v' + (Read-Pin 'packaging/node.pin' 'version')) -or
+      $Facts.version -cne $Version -or $Facts.desktop_dirty -isnot [bool] -or $Facts.desktop_dirty -or
+      $Facts.desktop_commit -cne $SourceCommit -or $Facts.identity -cne 'production' -or $Facts.update_channel -cne 'stable' -or
       $Facts.engine.commit -cne $EngineCommit -or $Facts.engine.version -cne $EngineVersion -or $Web.source.website_commit -cne $WebsiteCommit) {
     throw 'Build provenance differs from the Windows release checkout'
   }
@@ -48,6 +57,12 @@ try {
 } catch { throw 'The dispatch transfers input must be a nonempty JSON object' }
 if ($Transfers -isnot [System.Collections.IDictionary] -or $Transfers.Count -eq 0) { throw 'The dispatch transfers input must be a nonempty JSON object' }
 foreach ($entry in $Transfers.Values) {
+  if ($AssetDirectory) {
+    if ($entry -isnot [System.Collections.IDictionary] -or $entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $entry.Contains('url')) {
+      throw 'Local artifacts require a SHA-256 and no URL'
+    }
+    continue
+  }
   $uri = $null
   if ($entry -isnot [System.Collections.IDictionary] -or $entry.url -isnot [string] -or $entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or -not [Uri]::TryCreate($entry.url, [UriKind]::Absolute, [ref]$uri)) { throw 'Each transfer needs an HTTPS URL and SHA-256' }
   if ($uri.Scheme -ne 'https' -or $uri.Host -ne 'release-assets.githubusercontent.com') { throw 'Unexpected transfer host' }
@@ -56,6 +71,16 @@ foreach ($entry in $Transfers.Values) {
 function Get-Asset([string]$Name) {
   if (-not $Transfers.ContainsKey($Name)) { throw "Missing transfer: $Name" }
   $entry = $Transfers[$Name]
+  if ($AssetDirectory) {
+    # Names come from the pinned inputs and version, never from the dispatch.
+    $source = Join-Path $AssetDirectory $Name
+    $destination = Join-Path $Downloads $Name
+    Copy-Item -LiteralPath $source -Destination $destination
+    if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.sha256) {
+      throw "Artifact checksum mismatch: $Name"
+    }
+    return $destination
+  }
   $uri = [Uri]$entry.url
   if ($uri.Scheme -ne 'https' -or $uri.Host -ne 'release-assets.githubusercontent.com' -or $entry.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid input transfer' }
   $destination = Join-Path $Downloads $Name
@@ -92,6 +117,15 @@ function Package-Environment([string]$Context) {
 if ($Phase -eq 'Verify') {
   $setup = Get-Asset "6529-Desktop_${Version}_windows-x64-setup.exe"
   Valid-Signature $setup
+  $unpacked = Join-Path $Work 'verified-setup'
+  Expand-Zip $setup $unpacked
+  $runtime = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter 'node.exe')
+  if ($runtime.Count -ne 1) { throw 'Expected a single Node.js runtime in the installer' }
+  Valid-Signature $runtime[0].FullName
+  $actual = & $runtime[0].FullName --version
+  Check-Exit 'bundled Node.js version'
+  if ($actual -cne ('v' + (Read-Pin 'packaging/node.pin' 'version'))) { throw 'Installer Node.js version differs from pin' }
+  Write-Output "Verified installer Node.js $actual"
   & $Bash -lc 'node --test tests/parity/classify.test.mjs web/server.test.mjs'
   Check-Exit 'static parity and server tests'
   & "$PSScriptRoot/test-install.ps1" -Installer $setup -InstallDir 'C:/DesktopReleaseTest/app' -Product '6529 Desktop' -Identifier 'io.6529.desktop' -Scheme 'core6529' -ExpectedVersion $Version
@@ -103,6 +137,8 @@ if ($Phase -eq 'Inputs') {
   $webZip = Get-Asset "web-$($WebsiteCommit.Substring(0, 10)).zip"
   if ((Get-FileHash $webZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $WebHash) { throw 'Web transfer checksum mismatch' }
   Expand-Zip $webZip $Context
+  & node (Join-Path $Repo 'web/build-source.cjs') original (Join-Path $Context 'web')
+  Check-Exit 'original web bundle digest'
   $build = Get-Content (Join-Path $Context 'web/BUILD.json') -Raw | ConvertFrom-Json
   if ($build.website_commit -cne $WebsiteCommit -or -not $build.desktop_ipc_csp -or $build.api_endpoint -ne 'https://api.6529.io') { throw 'Unexpected web provenance' }
   # The identity/waves move schedule and the 6529 Network chain settings, read

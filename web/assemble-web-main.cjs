@@ -26,9 +26,10 @@ function argValue(name, { optional = false } = {}) {
 }
 
 const webSrc = path.resolve(argValue("--web"));
-const outDir = path.resolve(argValue("--out"));
+const output = path.resolve(argValue("--out"));
+const buildSource = require("./build-source.cjs");
 const ref = argValue("--ref", { optional: true });
-const commit = argValue("--commit", { optional: true });
+let commit = argValue("--commit", { optional: true });
 const mergeHeads = argValue("--merge-heads", { optional: true });
 const webDir = __dirname;
 
@@ -69,7 +70,9 @@ if (!fs.existsSync(path.join(standaloneDir, "server.js"))) {
 // folder is touched, so a refused reassembly leaves an earlier bundle as it is.
 let walletTables;
 try {
+  if (mergeHeads) fail("Commit the merged website before assembly");
   walletTables = builtTableHashes(webSrc);
+  commit = buildSource.verify(webSrc, commit).website_commit;
 } catch (error) {
   fail(error.message);
 }
@@ -443,8 +446,11 @@ function copyPackage(tracedSource, target, relativePath) {
   }
 }
 
-fs.rmSync(outDir, { recursive: true, force: true });
-fs.mkdirSync(outDir, { recursive: true });
+fs.mkdirSync(path.dirname(output), { recursive: true });
+const outDir = fs.mkdtempSync(output + ".building-");
+process.on("exit", () => {
+  if (fs.existsSync(outDir)) fs.rmSync(outDir, {recursive: true, force: true});
+});
 
 // 1. The standalone server tree (.next/server, package.json, ...), then
 //    node_modules laid out without symlinks.
@@ -644,6 +650,9 @@ fs.writeFileSync(
       website_repository: "6529-Collections/6529seize-frontend",
       website_ref: ref,
       website_commit: commit,
+      website_clean: true,
+      wallet_fixtures: buildSource.verify(webSrc, commit).fixtures,
+      website_tree_sha256: buildSource.treeHash(outDir),
       website_uncommitted_merges: mergeHeads ? mergeHeads.split(",") : [],
       next_build_id: buildId,
       next_version: nextVersion,
@@ -663,6 +672,7 @@ fs.writeFileSync(
   )}\n`,
 );
 
+buildSource.promote(outDir, output);
 console.log(
-  `[assemble-web-main] ${copiedFiles} files, ${(copiedBytes / 1024 / 1024).toFixed(1)} MB, ${placements.size} packages placed (${nestedPlacements} nested; whole native packages: ${wholeNativePackages.join(", ") || "none"}; optional native packages left out: ${omittedNativePackages.join(", ") || "none"}; never-loaded server externals left out: ${SERVER_EXTERNALS_NOT_LOADED.join(", ") || "none"} (${excludedPackages.size} packages; named only by ${lazyGuard.referencing.length} lazily loaded chunk(s), checked against ${lazyGuard.entries} route entries); segment-prefetch files over ${MAX_BUNDLE_PATH} characters dropped: ${droppedSegments.length}) -> ${outDir}`,
+  `[assemble-web-main] ${copiedFiles} files, ${(copiedBytes / 1024 / 1024).toFixed(1)} MB, ${placements.size} packages placed (${nestedPlacements} nested; whole native packages: ${wholeNativePackages.join(", ") || "none"}; optional native packages left out: ${omittedNativePackages.join(", ") || "none"}; never-loaded server externals left out: ${SERVER_EXTERNALS_NOT_LOADED.join(", ") || "none"} (${excludedPackages.size} packages; named only by ${lazyGuard.referencing.length} lazily loaded chunk(s), checked against ${lazyGuard.entries} route entries); segment-prefetch files over ${MAX_BUNDLE_PATH} characters dropped: ${droppedSegments.length}) -> ${output}`,
 );

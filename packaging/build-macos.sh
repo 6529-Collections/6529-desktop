@@ -146,6 +146,7 @@ log "architecture: $mac_arch ($cpus), target $target"
 check_web "$web"
 log "web bundle layout: $(web_layout "$web")"
 [ $production -eq 0 ] || check_network_pin "$web" "$repo_root"
+[ $production -eq 0 ] || check_release_source "$web" original
 check_engine "$engine" ""
 if [ -n "${NODE_DIR:-}" ]; then
   node_bin="$NODE_DIR/bin/node"
@@ -241,6 +242,7 @@ res="$app/Contents/Resources"
 for f in web/server.js node/bin/node engine/c6529 engine/client-signer; do
   [ -e "$res/$f" ] || die "release layout: $f is missing in the app"
 done
+check_node "$res/node/bin/node"
 # The four programs hold every CPU of the build.
 app_min="$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")"
 exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$plist")"

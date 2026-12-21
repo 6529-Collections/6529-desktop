@@ -173,12 +173,70 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   Ok(())
 }
 
-/// The web server is ready (web_server.rs): the probation's health check.
-pub fn web_ready(app: &AppHandle) {
-  #[cfg(feature = "auto-install")]
-  auto::web_ready(app);
-  #[cfg(not(feature = "auto-install"))]
-  let _ = app;
+// A server response alone says nothing about the page. The bundled site
+// registers its navigation listeners from a React effect, sometimes before
+// the webview reports the end of the load.
+#[derive(Default)]
+struct PageHealth {
+  loaded: bool,
+  interactive: bool,
+  generation: u64,
+}
+
+impl PageHealth {
+  fn ready(&self) -> bool {
+    self.loaded && self.interactive
+  }
+
+  fn observe(&mut self, signal: PageSignal) -> bool {
+    let was_ready = self.ready();
+    match signal {
+      PageSignal::Started => {
+        self.generation = self.generation.wrapping_add(1);
+        self.loaded = false;
+        self.interactive = false;
+      }
+      PageSignal::Loaded => self.loaded = true,
+      PageSignal::Interactive => self.interactive = true,
+    }
+    !was_ready && self.ready()
+  }
+}
+
+pub enum PageSignal {
+  Started,
+  Loaded,
+  Interactive,
+}
+
+static PAGE: std::sync::Mutex<PageHealth> = std::sync::Mutex::new(PageHealth {
+  loaded: false,
+  interactive: false,
+  generation: 0,
+});
+
+pub fn page_signal(app: &AppHandle, signal: PageSignal) {
+  let mut page = PAGE.lock().unwrap_or_else(|e| e.into_inner());
+  if page.observe(signal) {
+    crate::web_server::log_startup(app, "main page ready");
+    #[cfg(feature = "auto-install")]
+    auto::web_ready(app, page.generation);
+  }
+}
+
+#[test]
+fn recovery_requires_both_signals_from_the_same_page() {
+  use PageSignal::*;
+  let mut page = PageHealth::default();
+  assert!(!page.observe(Loaded));
+  assert!(!page.observe(Started));
+  assert!(!page.observe(Interactive));
+  assert!(page.observe(Loaded));
+  assert!(!page.observe(Interactive));
+  assert!(!page.observe(Started));
+  assert!(!page.ready());
+  assert!(!page.observe(Loaded));
+  assert!(page.observe(Interactive));
 }
 
 /// The app is quitting (lib.rs, RunEvent::Exit, after the web server and
@@ -557,13 +615,20 @@ mod auto {
     schedule(app.clone());
   }
 
-  pub fn web_ready(app: &AppHandle) {
+  pub fn web_ready(app: &AppHandle, generation: u64) {
     let now = unix_now();
     with_updater(app, |u| u.web_ready(now));
     let app2 = app.clone();
     std::thread::spawn(move || {
       std::thread::sleep(Duration::from_secs(HEALTHY_SECS + 1));
-      if with_updater(&app2, |u| u.healthy(unix_now(), false)) == Some(true) {
+      let page = super::PAGE.lock().unwrap_or_else(|e| e.into_inner());
+      if !page.ready() || page.generation != generation || !crate::window::main_window_at_app(&app2)
+      {
+        return;
+      }
+      let healthy = with_updater(&app2, |u| u.healthy(unix_now(), false));
+      drop(page);
+      if healthy == Some(true) {
         log(&app2, "the new release runs properly");
         emit_state(&app2);
       }
@@ -575,7 +640,13 @@ mod auto {
   pub fn on_exit(app: &AppHandle) {
     let now = unix_now();
     with_updater(app, |u| {
-      u.healthy(now, true);
+      if super::PAGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .ready()
+      {
+        u.healthy(now, true);
+      }
       if u.load().installs_by_itself(now) {
         if let Some(held) = held_list(app) {
           match u.install(&held.feed, now, false) {

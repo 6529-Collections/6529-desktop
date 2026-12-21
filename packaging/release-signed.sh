@@ -528,6 +528,20 @@ facts["release"] = {
     "files": [{"name": n, "size": os.path.getsize(os.path.join(out, n)), "sha256": sha(os.path.join(out, n))} for n in sorted(x for x in (setup, dmg, arm64_dmg, appimage) if x)],
     "signing_runs": {"app": run_app or None, "installer": run_inst or None},
 }
+web = facts["web_bundle"]
+source = web.get("windows", web)["source"]
+facts["source_url"] = "https://github.com/6529-Collections/6529-desktop/tree/" + facts["desktop_commit"]
+facts["components_by_installer"] = {
+    file["name"]: {
+        "sha256": file["sha256"],
+        "desktop": facts["desktop_commit"],
+        "website": source["website_commit"],
+        "website_tree_sha256": source["website_tree_sha256"],
+        "next": source["next_version"],
+        "node": facts["node"]["version"],
+        "core": facts["engine"],
+    } for file in facts["release"]["files"]
+}
 if dry == "1":
     facts["dry_run"] = "NOT SIGNED: a rehearsal of packaging/release-signed.sh"
 with open(os.path.join(out, "release.json"), "w", encoding="utf-8", newline="\n") as fh:

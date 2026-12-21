@@ -4,7 +4,7 @@
 # server for 6529 Desktop. This replaces build-web.sh (the 6529-core fork)
 # once the website carries the desktop code. See web/README.md.
 #
-# Usage: web/build-web-main.sh [--web-src DIR] [--out DIR] [--merge REF]...
+# Usage: web/build-web-main.sh [--web-src DIR] [--out DIR]
 #                              [--skip-install] [--skip-build]
 #
 #   WEB_REPO   existing website clone used to create the build worktree
@@ -12,8 +12,6 @@
 #   WEB_REF    commit, branch or tag to build (default: origin/main)
 #   WEB_SRC    worktree path (default: web/.build/web-src)
 #   OUT_DIR    output folder (default: web-dist-main/ at the repo root)
-#   --merge    also merge REF into the worktree without committing (for
-#              testing unmerged pull requests on top of WEB_REF); repeatable
 #
 # Never reads .env files or credentials: builds against the public production
 # backend with every key empty, and refuses to build if a .env file exists in
@@ -31,13 +29,12 @@ WEB_REF_SET="${WEB_REF:+1}"
 WEB_REF="${WEB_REF:-origin/main}"
 SKIP_INSTALL=0
 SKIP_BUILD=0
-MERGES=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --web-src) WEB_SRC="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
-    --merge) MERGES+=("$2"); shift 2 ;;
+    --merge) echo "Commit the merged website before building Desktop." >&2; exit 1 ;;
     --skip-install) SKIP_INSTALL=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
@@ -56,17 +53,7 @@ if [[ ! -d "$WEB_SRC/.git" && ! -f "$WEB_SRC/.git" ]]; then
   # LF checkout: the website's prebuild hashes source files
   # (memes-calendar check), so a core.autocrlf=true checkout fails it.
   git -C "$WEB_REPO" -c core.autocrlf=false worktree add --detach "$WEB_SRC" "$WEB_REF"
-  if [[ ${#MERGES[@]} -gt 0 ]]; then
-    # One (octopus) merge: a second `merge --no-commit` cannot start while the
-    # first is uncommitted.
-    log "merging ${MERGES[*]} (not committed)"
-    git -C "$WEB_SRC" -c core.autocrlf=false merge --no-commit --no-ff "${MERGES[@]}"
-  fi
 else
-  if [[ ${#MERGES[@]} -gt 0 ]]; then
-    echo "--merge applies only when this script creates the worktree; merge by hand in $WEB_SRC." >&2
-    exit 1
-  fi
   # An existing checkout is built as it is; record what it is.
   [[ -n "$WEB_REF_SET" ]] || WEB_REF="existing checkout"
 fi
@@ -83,13 +70,7 @@ for env_file in "$WEB_SRC"/.env*; do
   esac
 done
 
-web_commit="$(git -C "$WEB_SRC" rev-parse HEAD)"
-merge_heads=""
-merge_head_file="$(cd "$WEB_SRC" && git rev-parse --path-format=absolute --git-path MERGE_HEAD)"
-if [[ -f "$merge_head_file" ]]; then
-  # Uncommitted merges of --merge refs (BUILD.json records them).
-  merge_heads="$(tr -s '\r\n' ',,' < "$merge_head_file" | sed 's/,$//')"
-fi
+web_commit="$(node "$WEB_DIR/build-source.cjs" revision "$WEB_SRC")"
 
 # Another checkout's `6529` wrapper or pnpm shim on PATH makes the website's
 # own wrapper resolve the wrong pnpm (it then runs in that other checkout).
@@ -180,10 +161,11 @@ if [[ "$SKIP_BUILD" != "1" ]]; then
   log "next build"
   web6529 run base-build
   node "$WEB_DIR/wallet-tables.cjs" record "$WEB_SRC" "$wallet_tables"
+  node "$WEB_DIR/build-source.cjs" record "$WEB_SRC" "$web_commit"
 fi
 
 log "assembling $OUT_DIR"
 node "$WEB_DIR/assemble-web-main.cjs" --web "$WEB_SRC" --out "$OUT_DIR" \
-  --ref "$WEB_REF" --commit "$web_commit" ${merge_heads:+--merge-heads "$merge_heads"}
+  --ref "$WEB_REF" --commit "$web_commit"
 
 log "done in $(( $(date +%s) - started ))s"

@@ -350,7 +350,13 @@ if [ $page_tests -eq 1 ]; then
   done
 
   line="$(run_app bridge bridge 'page selftest: bridge selftest:' DESKTOP_SELFTEST_PAGE=/bridge-selftest.html)"
-  log "  bridge (reported, not judged): ${line:-no answer}"
+  log "  bridge: $line"
+  if printf '%s' "$line" | python3 -I "$pkg_dir/check-selftest.py" bridge; then
+    pass "bridge"
+  else
+    fail "bridge"
+    show_tail bridge
+  fi
 fi
 
 if [ $failures -gt 0 ]; then

@@ -255,9 +255,10 @@ resolves to <code>{ pass, fail, results }</code>.</p>
     });
     await step("updater.downloadUpdate -> update-error; installUpdate is a no-op", async () => {
       const got = nextEvent(window.updater.onUpdateError, window.updater.offUpdateError, 3000);
-      window.updater.downloadUpdate();
+      await window.updater.downloadUpdate();
       const payload = await got;
-      expect(window.updater.installUpdate() === undefined, "installUpdate");
+      expect(payload && typeof payload.message === "string" && payload.message.length > 0, json(payload));
+      expect((await window.updater.installUpdate()) == null, "installUpdate");
       return payload;
     });
 

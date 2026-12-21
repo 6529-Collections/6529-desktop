@@ -2,7 +2,7 @@
 // desktop route against the website baseline. Unit-tested in classify.test.mjs.
 
 const BRIDGE_RE =
-  /\bwindow\.(api|nativeAuth|store|notifications|updater|seedConnector|walletPasswords|localDb)\b|\b(api|nativeAuth|seedConnector|walletPasswords|localDb|updater)\.[A-Za-z]+ is not a function|__TAURI_INTERNALS__|\bnot allowed\b.*\bcommand\b|Command \S+ not found/;
+  /\bwindow\.(api|nativeAuth|desktopWallet|store|notifications|updater|seedConnector|walletPasswords|localDb)\b|\b(api|nativeAuth|desktopWallet|seedConnector|walletPasswords|localDb|updater)\.[A-Za-z]+ is not a function|__TAURI_INTERNALS__|\bnot allowed\b.*\bcommand\b|Command \S+ not found/;
 
 /** Bridge problems seen on a route: probe events plus page/console errors that name a bridge member. */
 export function bridgeErrorsFrom(rec) {
@@ -62,9 +62,12 @@ export function classifyRoute(d, w) {
   const add = (level, text) => reasons.push({ level, text });
 
   // ---- BROKEN: desktop-side failures, judged on the desktop record alone ----
+  if (d.timedOut) add("BROKEN", "page load timed out");
+  if (d.profileSaveError) add("BROKEN", "profile save failed");
   if (d.runnerError) add("BROKEN", `runner: ${d.runnerError}`);
   if (d.navigationError) add("BROKEN", `navigation: ${d.navigationError}`);
   const expect = d.expectStatus ?? 200;
+  if (expect === 200 && d.isElectron && d.walletBridgeMissing) add("BROKEN", "wallet bridge missing");
   if (d.documentStatus !== null && d.documentStatus !== expect && !(expect === 200 && d.documentStatus < 400)) {
     const webSame = w && w.documentStatus === d.documentStatus;
     // The older renderer shows its not-found page with a 200 where the website
@@ -79,7 +82,7 @@ export function classifyRoute(d, w) {
   // The page's own calls to the local Next route handlers (/api/*) failing.
   const handlerFailures = (d.failedRequests ?? []).filter((f) => f.host === "(app)" && !f.appAsset && /\/api\//.test(f.url) && /^HTTP [45]/.test(f.reason));
   if (handlerFailures.length) add("BROKEN", `${handlerFailures.length} local route handler call(s) failed: ${uniq(handlerFailures.map((f) => `${f.url.replace(/^https?:\/\/[^/]+/, "")} ${f.reason}`)).slice(0, 3).join("; ")}`);
-  const bridgeHard = (d.bridgeErrors ?? []).filter((b) => b.kind !== "rejected");
+  const bridgeHard = (d.bridgeErrors ?? []).filter((b) => b.kind !== "rejected" || /^(desktopWallet\.|nativeAuth\.(saveProfiles|restoreProfiles)$)/.test(b.member));
   if (bridgeHard.length) add("BROKEN", `bridge: ${uniq(bridgeHard.map((b) => b.member ?? b.message)).slice(0, 4).join("; ")}`);
   if (d.profileRestoreError) add("BROKEN", "profile restore failed banner shown");
 

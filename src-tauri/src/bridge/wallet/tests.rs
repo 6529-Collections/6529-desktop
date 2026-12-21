@@ -708,6 +708,7 @@ struct FakeHost {
   opened: Mutex<Vec<String>>,
   logs: Mutex<Vec<String>>,
   statuses: Mutex<Vec<Value>>,
+  saved: Mutex<Vec<(Address, Value)>>,
   late: Mutex<Vec<Value>>,
   fail_open: AtomicBool,
 }
@@ -720,6 +721,7 @@ impl FakeHost {
       opened: Mutex::new(Vec::new()),
       logs: Mutex::new(Vec::new()),
       statuses: Mutex::new(Vec::new()),
+      saved: Mutex::default(),
       late: Mutex::new(Vec::new()),
       fail_open: AtomicBool::new(false),
     })
@@ -762,6 +764,9 @@ impl Host for FakeHost {
   }
   fn status_changed(&self, status: Value) {
     self.statuses.lock().unwrap().push(status);
+  }
+  fn save_transaction(&self, address: Address, event: Value) {
+    self.saved.lock().unwrap().push((address, event));
   }
   fn late_transaction(&self, event: Value) {
     self.late.lock().unwrap().push(event);
@@ -1541,6 +1546,9 @@ impl Host for RaceHost {
   }
   fn status_changed(&self, status: Value) {
     self.inner.status_changed(status)
+  }
+  fn save_transaction(&self, address: Address, event: Value) {
+    self.inner.save_transaction(address, event);
   }
   fn late_transaction(&self, event: Value) {
     self.inner.late_transaction(event)
@@ -3418,7 +3426,34 @@ fn a_late_transaction_hash_is_checked_and_reported_as_an_event() {
 }
 
 #[test]
-fn a_new_page_during_the_check_gets_the_result_as_an_event() {
+fn a_reloaded_page_gets_the_checked_hash_after_waiting_ends() {
+  let (s, verifier) = tx_setup(Verdict::Mismatch, Duration::from_secs(60));
+  let handle = start(&s, top_up("0x1"));
+  let id = browser_reads(&wait_opened(&s, 1))["id"]
+    .as_str()
+    .unwrap()
+    .to_owned();
+  let release = verifier.hold();
+  s.fwd.receive_return(&answer_hash(&id, &[5; 32]));
+  wait_until("the check", || !verifier.checks.lock().unwrap().is_empty());
+  s.fwd.page_changed();
+  release.send(()).unwrap();
+  handle.join().unwrap();
+  let events = s.host.late.lock().unwrap();
+  assert_eq!(events.len(), 1);
+  assert_eq!(
+    events[0]["transactionHash"],
+    format!("0x{}", "05".repeat(32))
+  );
+  assert_eq!(s.host.saved.lock().unwrap()[1].1, events[0]);
+  assert_eq!(
+    s.host.statuses.lock().unwrap().last().unwrap()["pending"],
+    false
+  );
+}
+
+#[test]
+fn a_new_page_after_sign_out_cannot_receive_the_old_profiles_result() {
   let (s, verifier) = tx_setup(Verdict::Mismatch, Duration::from_secs(60));
   let handle = start(&s, top_up("0x1"));
   let id = browser_reads(&wait_opened(&s, 1))["id"]
@@ -3440,10 +3475,13 @@ fn a_new_page_during_the_check_gets_the_result_as_an_event() {
     transaction_hash: format!("0x{}", "05".repeat(32)),
   };
   assert_eq!(handle.join().unwrap(), expected);
-  let late = s.host.late.lock().unwrap().clone();
+  assert!(s.host.late.lock().unwrap().is_empty());
   let mut event = expected.to_value();
   event["chainId"] = json!(1);
-  assert_eq!(late, vec![event]);
+  let saved = s.host.saved.lock().unwrap();
+  assert_eq!(saved[0].1["transactionHash"], event["transactionHash"]);
+  assert_eq!(saved[0].1["code"], "unverified");
+  assert_eq!(saved[1], (wallet_address(), event));
 }
 
 #[test]

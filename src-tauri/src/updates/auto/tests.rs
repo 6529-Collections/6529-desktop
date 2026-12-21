@@ -309,6 +309,7 @@ fn an_unsafe_or_below_minimum_newest_is_refused_without_falling_back() {
     version: LATER.into(),
     reason: "broken".into(),
   }];
+  assert!(crate::updates::check::assess(&f, RUNNING, "stable", NOW).is_err());
   assert!(matches!(
     offered(&f, RUNNING, Platform::WindowsX64, NOW),
     Err(Nothing::NotAllowed(w)) if w.contains("unsafe")
@@ -1744,6 +1745,25 @@ fn every_state_has_its_standard_id_and_words() {
 }
 
 #[test]
+fn manual_downloads_keep_the_checked_list_and_release_notes() {
+  let dir = temp("manual-facts");
+  let apply = ok_apply();
+  let mut u = updater(&dir, "https://6529.io/desktop/releases.json", &GOOD, &apply);
+  u.platform = None;
+  let mut list = two();
+  let facts = |feed: &Feed| u.facts(Some(feed), Some(Ok(())), Some(NOW), None, NOW);
+  assert!(facts(&list).newer.is_none());
+  list.releases[0].files[0].name = format!("6529-Desktop_{NEXT}_linux-x86_64.AppImage");
+  let x = facts(&list);
+  assert!(matches!(x.checked, Some(Ok(()))));
+  assert_eq!(x.newer, Some((NEXT.into(), false)));
+  assert_eq!(x.notes, Some(format!("What changed in {NEXT}.")));
+  assert!(x.cannot_install.is_some());
+  list.min_supported = Some("99.0.0".into());
+  assert!(facts(&list).newer.is_none());
+}
+
+#[test]
 fn the_page_facts_come_from_the_held_list() {
   let dir = temp("facts");
   let apply = ok_apply();
@@ -1860,6 +1880,11 @@ fn a_damaged_state_uses_its_last_good_copy_or_turns_installs_off() {
   std::fs::write(dir.join("update/auto.json"), b"{ torn").unwrap();
   let got = u.load();
   assert_eq!(got.refused.len(), 1, "the refused release is not forgotten");
+  assert!(!got.auto);
+  std::fs::remove_file(dir.join("update/auto.json")).unwrap();
+  assert!(!u.load().auto);
+  std::fs::create_dir(dir.join("update/auto.json")).unwrap();
+  assert!(!u.load().auto);
   // Both damaged: no automatic installs until turned on again.
   std::fs::write(dir.join("update/auto.json.bak"), b"also torn").unwrap();
   let got = u.load();
@@ -2102,6 +2127,9 @@ fn the_kept_way_back_must_be_the_lists_installer_of_that_release() {
     }
   })
   .unwrap();
+  let facts = u.facts(Some(&f), Some(Ok(())), Some(NOW), None, NOW);
+  assert!(facts.cannot_install.is_some());
+  assert_ne!(id_of(&u.load(), &facts, NOW).0, "U8");
   assert!(u.install(&f, NOW, true).unwrap_err().contains("way back"));
   assert!(apply.installs.lock().unwrap().is_empty());
   let _ = std::fs::remove_dir_all(&dir);
@@ -2432,7 +2460,7 @@ fn a_busy_reason_is_one_plain_short_line() {
 /// The start order the probation depends on (lib.rs, web_server.rs): the
 /// updater's start-up work (probation, going back, rehearsal hooks) runs in
 /// bridge::setup before the web server, the window and the engine start,
-/// and the health watch starts when the web server answers.
+/// and the health watch waits for the page.
 #[test]
 fn the_updater_runs_before_node_and_the_window_and_sees_readiness() {
   let lib = include_str!("../../lib.rs");
@@ -2441,14 +2469,9 @@ fn the_updater_runs_before_node_and_the_window_and_sees_readiness() {
   assert!(at("bridge::setup(&handle)") < at("window::build_main_window("));
   assert!(at("bridge::setup(&handle)") < at("engine::setup(&handle)"));
   let ws = include_str!("../../web_server.rs");
-  let ready = ws.find("set_status(&app, Status::Ready);").expect("ready");
-  let watch = ws
-    .find("crate::bridge::updater::web_ready(&app);")
-    .expect("web_ready");
-  assert!(
-    ready < watch && watch - ready < 200,
-    "web_ready right after the server answers"
-  );
+  assert!(!ws.contains("updater::web_ready"));
+  assert!(include_str!("../../deeplink.rs").contains("PageSignal::Interactive"));
+  assert!(include_str!("../../window.rs").contains("PageSignal::Loaded"));
 }
 
 #[test]

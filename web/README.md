@@ -18,8 +18,11 @@ local configuration before it runs the production build.
 and its dependencies. The platform packager selects the matching native
 image library.
 
-[build-web.sh](build-web.sh) and [SOURCE.json](SOURCE.json) describe the
-older renderer layout. Use the main build for the current website.
+Use the website commit in [SOURCE.json](SOURCE.json) for a release.
+[The source check](build-source.cjs) records the commit and the Next.js
+build ID. With `--skip-build`, assembly checks both against the original
+record. It replaces the previous output only after the new bundle passes
+its checks. [build-web.sh](build-web.sh) uses the older renderer layout.
 
 ## Runtime
 
@@ -33,7 +36,7 @@ user sees.
 Run these commands from the repository root with Node.js.
 
 ```sh
-node --test web/production-env.test.mjs web/wallet-tables.test.mjs
+node --test web/production-env.test.mjs web/wallet-tables.test.mjs web/build-source.test.mjs
 node --test web/server.test.mjs
 ```
 

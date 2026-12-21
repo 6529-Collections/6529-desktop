@@ -15,11 +15,21 @@ The verified local list sets a lower bound on the sequence number Desktop
 accepts. If the local copy is lost, the app loses that history. A cached
 list must pass verification again when the app reads it.
 
-The app treats a list more than 90 days old as stale. It cannot use that
-list to tell you that your app is current. Automatic installation has a
-shorter window. It rejects a list more than 30 days old or more than one
-day ahead of the computerâ€™s clock. The app checks the list again before
-recovering from a failed start.
+Desktop checks the same release rules before it offers a download or
+installs one. The list must include the running version. The newest version
+on the channel must meet the minimum version, have exactly one matching
+installer and carry no unsafe flag. A list more than 30 days old or more
+than one day ahead of the computer clock cannot recommend a release.
+These rules also cover manual Linux downloads.
+
+If Desktop cannot read its update settings, it pauses automatic installs.
+Windows verifies the recovery installer before offering a restart when
+an update supports rollback. On macOS the exchange keeps the previous app
+in place for recovery. Desktop checks the app again after either exchange.
+
+A new installation stays under observation until the main page loads and
+the website registers its navigation controls. A clean quit after that
+point or two minutes on the working page complete the check.
 
 ## Which builds install updates
 

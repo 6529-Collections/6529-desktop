@@ -85,7 +85,7 @@ def git(*args):
     try:
         return subprocess.run(["git", "-C", REPO, *args], check=True, capture_output=True, text=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
-        return ""
+        die("could not verify the Desktop checkout")
 
 
 def tree_hash(root):
@@ -139,7 +139,9 @@ def common(version, identity, web, channel=None):
         die("a production build needs its update channel (--channel stable or test; DESKTOP_UPDATE_CHANNEL)")
     if channel is not None and channel not in CHANNELS:
         die(f"update channel {channel!r} is not stable or test")
-    status = git("status", "--porcelain", "--untracked-files=no")
+    status = git("status", "--porcelain", "--untracked-files=normal")
+    if identity == "production" and (status or not web):
+        die("production needs a clean Desktop checkout and a website build")
     facts = {
         "format": FORMAT,
         "product": "6529 Desktop",
@@ -161,6 +163,11 @@ def common(version, identity, web, channel=None):
     if web:
         with open(os.path.join(web, "BUILD.json"), encoding="utf-8") as fh:
             source = json.load(fh)
+        if identity == "production":
+            with open(os.path.join(REPO, "web", "SOURCE.json"), encoding="utf-8") as fh:
+                expected = json.load(fh)["website_commit"]
+            if not valid_source(source) or source["website_commit"] != expected:
+                die("the website build does not match the pinned commit")
         digest, count = tree_hash(web)
         facts["web_bundle"] = {"source": source, "tree_sha256": digest, "files": count}
     return facts
@@ -243,6 +250,17 @@ def cmd_macos(args):
     print(f"  {facts['macos']['dmg']['sha256']}  macos/{dmgs[0]}")
 
 
+def valid_source(source):
+    return (isinstance(source, dict)
+            and source.get("website_clean") is True
+            and source.get("website_uncommitted_merges") == []
+            and source.get("website_repository") == "6529-Collections/6529seize-frontend"
+            and re.fullmatch("[a-f0-9]{40}", source.get("website_commit") or "")
+            and re.fullmatch("[a-f0-9]{64}", source.get("website_tree_sha256") or "")
+            and bool(source.get("next_build_id"))
+            and bool(source.get("wallet_fixtures")))
+
+
 def cmd_merge(args):
     allow = "--allow-mismatch" in args
     args = [a for a in args if a != "--allow-mismatch"]
@@ -256,10 +274,12 @@ def cmd_merge(args):
     for key in ("format", "version", "identity", "identifier", "desktop_commit", "engine", "node", "update_channel"):
         if w.get(key) != m.get(key):
             problems.append(f"{key}: windows {w.get(key)!r}, macos {m.get(key)!r}")
-    if w.get("desktop_dirty") or m.get("desktop_dirty"):
+    if w.get("desktop_dirty") is not False or m.get("desktop_dirty") is not False:
         problems.append("a build was made from a checkout with uncommitted changes")
     ws, ms = (w.get("web_bundle") or {}).get("source"), (m.get("web_bundle") or {}).get("source")
-    if ws and ms and {k: v for k, v in ws.items() if k != "built_at"} != {k: v for k, v in ms.items() if k != "built_at"}:
+    if not valid_source(ws) or not valid_source(ms):
+        problems.append("both builds need a complete website record")
+    elif ws != ms:
         problems.append("the two web bundles come from different sources")
     for p in problems:
         sys.stderr.write(f"build_info: {'warning' if allow else 'refusing'}: {p}\n")
@@ -349,20 +369,17 @@ def cmd_linux(args):
     if lin.get("desktop_dirty") is not False:
         problems.append("the Linux build was made from a checkout with uncommitted changes")
     # The release's web sources: merged ({"windows": ..., "macos": ...}) or
-    # one platform's ({"source": ...}). Compared without their build times.
+    # one platform's ({"source": ...}). Compare the full record from the shared zip.
     web = facts.get("web_bundle") or {}
     parts = [web.get("windows"), web.get("macos")] if ("windows" in web or "macos" in web) else [web]
     sources = [p["source"] for p in parts if isinstance(p, dict) and isinstance(p.get("source"), dict)]
     lin_web = lin.get("web_bundle")
 
-    def timeless(source):
-        return {k: v for k, v in source.items() if k != "built_at"}
-
-    if not isinstance(lin_web, dict):
+    if not valid_source(lin_web):
         problems.append("the Linux build records no web bundle")
-    elif not sources:
+    elif len(sources) != len(parts) or not all(map(valid_source, sources)):
         problems.append("the release records no web source to compare the Linux build's with")
-    elif any(timeless(s) != timeless(lin_web) for s in sources):
+    elif any(s != lin_web for s in sources):
         problems.append("the Linux web bundle comes from another source")
     for p in problems:
         sys.stderr.write(f"build_info: {'warning' if allow else 'refusing'}: {p}\n")

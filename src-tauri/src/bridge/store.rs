@@ -32,24 +32,40 @@ pub const MAX_KEYS: usize = 1024;
 pub struct KvStore {
   path: PathBuf,
   data: BTreeMap<String, Value>,
+  read_failed: bool,
 }
 
 impl KvStore {
-  /// Loads `path`, or starts empty if it does not exist. An unreadable or
-  /// corrupt file is moved aside to `<name>.corrupt` and the store starts
-  /// empty, so one bad write never blocks the app.
+  /// Keep separate copies of corrupt data. An I/O error leaves the store
+  /// read-only until the next successful load.
   pub fn load(path: PathBuf) -> Self {
+    let mut read_failed = false;
     let data = match fs::read(&path) {
       Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, Value>>(&bytes) {
         Ok(map) => map,
         Err(_) => {
-          let _ = fs::rename(&path, path.with_extension("json.corrupt"));
+          let mut backup = path.with_extension("json.corrupt");
+          if backup.exists() {
+            let suffix = std::time::SystemTime::now()
+              .duration_since(std::time::UNIX_EPOCH)
+              .unwrap_or_default()
+              .as_nanos();
+            backup = path.with_extension(format!("json.corrupt.{suffix}"));
+          }
+          read_failed = backup.try_exists().unwrap_or(true) || fs::rename(&path, backup).is_err();
           BTreeMap::new()
         }
       },
-      Err(_) => BTreeMap::new(),
+      Err(e) => {
+        read_failed = e.kind() != std::io::ErrorKind::NotFound;
+        BTreeMap::new()
+      }
     };
-    Self { path, data }
+    Self {
+      path,
+      data,
+      read_failed,
+    }
   }
 
   pub fn get(&self, key: &str) -> Option<&Value> {
@@ -59,6 +75,9 @@ impl KvStore {
   /// Sets `key`. Rejects oversized keys or values and changes that would
   /// exceed the store limits; on a write failure the memory copy is restored.
   pub fn set(&mut self, key: String, value: Value) -> Result<(), String> {
+    if self.read_failed {
+      return Err("Cannot save before reading the Desktop store".into());
+    }
     validate_key(&key)?;
     let value_len = serde_json::to_vec(&value).map_err(|e| e.to_string())?.len();
     if value_len > MAX_VALUE_BYTES {
@@ -217,6 +236,19 @@ mod tests {
   }
 
   #[test]
+  fn a_read_error_does_not_authorize_an_empty_replacement() {
+    let dir = temp_dir("read-failure");
+    let path = dir.join(STORE_FILE);
+    fs::create_dir(&path).unwrap();
+    let mut store = KvStore::load(path.clone());
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, b"original").unwrap();
+    assert!(store.set("a".into(), json!(1)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
   fn corrupt_file_is_moved_aside() {
     let dir = temp_dir("corrupt");
     let path = dir.join(STORE_FILE);
@@ -224,6 +256,14 @@ mod tests {
     let mut s = KvStore::load(path.clone());
     assert!(s.get("a").is_none());
     assert!(dir.join("store.json.corrupt").exists());
+    s.set("a".into(), json!(2)).unwrap();
+    fs::write(&path, b"second corrupt file").unwrap();
+    let mut s = KvStore::load(path.clone());
+    assert_eq!(
+      fs::read(dir.join("store.json.corrupt")).unwrap(),
+      b"{not json"
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     s.set("a".into(), json!(1)).unwrap();
     assert_eq!(KvStore::load(path).get("a"), Some(&json!(1)));
     fs::remove_dir_all(&dir).unwrap();

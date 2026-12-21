@@ -13,6 +13,12 @@ which files a particular installer contains.
 3. Compare the [Core pin](../engine/ENGINE.pin) and [Node pin](../packaging/node.pin)
    with the inputs for each platform. Stop on any discrepancy.
 
+Build from a clean checkout. Compare the website commit, build ID, wallet
+fixtures and bundle digest across all three platforms. Check the Node.js
+version inside each package against the pin. Match each installer and its
+digest to `components_by_installer` in `release.json`. Follow `source_url`
+to confirm the public Desktop commit.
+
 ## Packaging
 
 Check the [package layout](packaging.md) on each supported system.
