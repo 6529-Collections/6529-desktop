@@ -30,18 +30,42 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
+/// A verified list supplies both files for an AppImage exchange.
+pub type Pair<'a> = (updater_6529::Artifact<'a>, updater_6529::Artifact<'a>);
+
 pub trait Apply: Send + Sync {
   /// Whether this installed copy can update itself (where it runs from).
   fn can_install(&self) -> Result<(), String>;
+  fn verify_source(&self, _plan: &super::policy::Plan) -> Result<(), String> {
+    Ok(())
+  }
+  fn confirmed(&self, _sha256: &str, _previous: &super::machine::Ready) -> Result<(), String> {
+    Ok(())
+  }
   /// Installs `installer` (checked) as release `version`; `relaunch`
   /// starts the app again afterwards. On Windows the app must quit right
   /// after this returns Ok.
-  fn install(&self, installer: &Path, version: &str, relaunch: bool) -> Result<(), String>;
+  fn install(
+    &self,
+    installer: &Path,
+    plan: &super::policy::Plan,
+    relaunch: bool,
+  ) -> Result<(), String>;
   /// Puts release `version` back: on Windows from its checked installer
   /// `installer`; on macOS from the app kept by the last install.
-  fn go_back(&self, installer: Option<&Path>, version: &str) -> Result<(), String>;
+  fn go_back(
+    &self,
+    installer: Option<&Path>,
+    version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> Result<(), String>;
   /// Whether the way back to `version` is at hand.
-  fn way_back_at_hand(&self, installer: Option<&Path>, version: &str) -> bool;
+  fn way_back_at_hand(
+    &self,
+    installer: Option<&Path>,
+    version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> bool;
   /// At start: removes what an install cut short left behind.
   fn repair(&self) -> Result<(), String> {
     Ok(())
@@ -91,16 +115,31 @@ impl Apply for Nsis {
     Ok(())
   }
 
-  fn install(&self, installer: &Path, _version: &str, relaunch: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    installer: &Path,
+    _plan: &super::policy::Plan,
+    relaunch: bool,
+  ) -> Result<(), String> {
     Self::spawn(installer, relaunch)
   }
 
-  fn go_back(&self, installer: Option<&Path>, _version: &str) -> Result<(), String> {
+  fn go_back(
+    &self,
+    installer: Option<&Path>,
+    _version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> Result<(), String> {
     let installer = installer.ok_or("the release before has no installer kept")?;
     Self::spawn(installer, true)
   }
 
-  fn way_back_at_hand(&self, installer: Option<&Path>, _version: &str) -> bool {
+  fn way_back_at_hand(
+    &self,
+    installer: Option<&Path>,
+    _version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> bool {
     installer.is_some_and(Path::is_file)
   }
 }
@@ -280,7 +319,8 @@ impl Apply for MacSwap {
     Ok(())
   }
 
-  fn install(&self, dmg: &Path, version: &str, _relaunch: bool) -> Result<(), String> {
+  fn install(&self, dmg: &Path, plan: &super::policy::Plan, _relaunch: bool) -> Result<(), String> {
+    let version = plan.version.as_str();
     use super::osverify::macos::check_app;
     self.can_install()?;
     self.repair()?;
@@ -331,7 +371,12 @@ impl Apply for MacSwap {
     checked_swap(&app, &prev, version, &old, mac_rename::exchange, check_app)
   }
 
-  fn go_back(&self, _installer: Option<&Path>, version: &str) -> Result<(), String> {
+  fn go_back(
+    &self,
+    _installer: Option<&Path>,
+    version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> Result<(), String> {
     use super::osverify::macos::check_app;
     let app = Self::installed()?;
     let prev = self.previous(&app);
@@ -341,7 +386,12 @@ impl Apply for MacSwap {
     Ok(())
   }
 
-  fn way_back_at_hand(&self, _installer: Option<&Path>, version: &str) -> bool {
+  fn way_back_at_hand(
+    &self,
+    _installer: Option<&Path>,
+    version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> bool {
     Self::installed()
       .map(|app| self.previous(&app))
       .is_ok_and(|p| super::osverify::macos::check_app(&p, version).is_ok())
@@ -415,13 +465,13 @@ impl Apply for Unsupported {
   fn can_install(&self) -> Result<(), String> {
     Err("this system has no automatic updates".into())
   }
-  fn install(&self, _: &Path, _: &str, _: bool) -> Result<(), String> {
+  fn install(&self, _: &Path, _: &super::policy::Plan, _: bool) -> Result<(), String> {
     self.can_install()
   }
-  fn go_back(&self, _: Option<&Path>, _: &str) -> Result<(), String> {
+  fn go_back(&self, _: Option<&Path>, _: &str, _files: Option<Pair<'_>>) -> Result<(), String> {
     self.can_install()
   }
-  fn way_back_at_hand(&self, _: Option<&Path>, _: &str) -> bool {
+  fn way_back_at_hand(&self, _: Option<&Path>, _: &str, _files: Option<Pair<'_>>) -> bool {
     false
   }
 }

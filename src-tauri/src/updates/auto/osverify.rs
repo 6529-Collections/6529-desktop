@@ -142,7 +142,17 @@ impl FileCheck for Os {
     {
       macos::dmg(path)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+      updater_6529::appimage::download(path)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(
+      windows,
+      target_os = "macos",
+      all(target_os = "linux", target_arch = "x86_64")
+    )))]
     {
       let _ = path;
       Err("this system has no automatic updates".into())
@@ -161,7 +171,15 @@ impl FileCheck for Os {
     {
       own_ok().clone()
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+      super::linux::running().map(|_| ())
+    }
+    #[cfg(not(any(
+      windows,
+      target_os = "macos",
+      all(target_os = "linux", target_arch = "x86_64")
+    )))]
     {
       Err("this system has no automatic updates".into())
     }

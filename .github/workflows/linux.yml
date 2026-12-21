@@ -56,6 +56,13 @@ jobs:
           package-manager-cache: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+      - name: Check the shared updater and AppImage recovery
+        working-directory: crates/updater-6529
+        run: |
+          sha256sum -c SOURCE.sha256
+          cargo fmt --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all-features
       - name: Bridge script tests
         working-directory: .
         run: node --test tests/bridge/*.test.mjs

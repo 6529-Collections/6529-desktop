@@ -21,7 +21,6 @@
 
 use crate::updates::feed::ReleaseFile;
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -360,17 +359,10 @@ pub fn file_size(p: &Path) -> u64 {
 }
 
 pub fn sha256_file(p: &Path) -> Result<String, DlError> {
-  let mut f = File::open(p).map_err(|e| DlError::Disk(e.to_string()))?;
-  let mut h = sha2::Sha256::new();
-  let mut buf = vec![0u8; 256 * 1024];
-  loop {
-    let n = f.read(&mut buf).map_err(|e| DlError::Disk(e.to_string()))?;
-    if n == 0 {
-      break;
-    }
-    h.update(&buf[..n]);
-  }
-  Ok(crate::updates::hex(&h.finalize()))
+  File::open(p)
+    .and_then(updater_6529::measure)
+    .map(|(_, digest)| digest)
+    .map_err(|e| DlError::Disk(e.to_string()))
 }
 
 /// Size and SHA-256 of a file already downloaded, against the list again

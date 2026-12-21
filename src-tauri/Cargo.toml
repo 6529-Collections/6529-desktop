@@ -24,7 +24,7 @@ selftest = []
 update-feed = []
 # Automatic updates (src/updates/auto.rs): download, check and install the
 # releases the signed list offers. Production packaging only; it needs the
-# list (update-feed), and acts only in a build signed by 6529.
+# list (update-feed), and checks the running build against 6529's release records.
 auto-install = ["update-feed"]
 # Rehearsal builds only (docs/release-checklist.md, 5a): also trust the
 # rehearsal (TEST) key and install only 0.0.900-rehearsal.N releases. Never
@@ -35,6 +35,7 @@ rehearsal = ["auto-install"]
 tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
+updater-6529 = { version = "=0.1.0", path = "../crates/updater-6529", features = ["appimage"] }
 tauri = { version = "=2.12.4", features = [] }
 tauri-plugin-opener = "=2.7.2"
 # deeplinks: custom scheme + single instance (second launch forwards its URL).

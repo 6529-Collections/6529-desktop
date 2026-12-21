@@ -36,7 +36,7 @@ point or two minutes on the working page complete the check.
 | Build | Behavior |
 | --- | --- |
 | Default developer build | The updater features are off. |
-| Linux release | The app checks for an AppImage and directs you to the download page. |
+| Linux x86-64 release | Desktop can update a personal AppImage in place. Other installations use the download page. |
 | Windows and macOS releases | The app can download a matching installer and check it before installation. |
 | Rehearsal | The test build accepts a separate test series. Keep it out of public releases. |
 
@@ -45,6 +45,23 @@ point or two minutes on the working page complete the check.
 and checks the downloaded file. A digest match alone cannot authorize a
 release. If a check fails, keep the existing installation and consult the
 download page for the current release.
+
+### Updating an AppImage
+
+Open the AppImage from a folder you own. The file and folder must allow
+only you to make changes. Desktop checks the size and SHA-256 of both
+the installed file and the download against the signed list. You can
+rename your AppImage and keep the same launcher.
+
+Desktop exchanges the two files in one operation and checks both again.
+Keep the hidden `.6529-update-...` folder beside the AppImage until the new
+version opens the main page and passes the startup check. Desktop can
+restore the previous file after repeated failed starts if the verified
+list still permits it. If the program cannot start at all or the drive
+cannot exchange files, use the [download page](https://6529.io/desktop).
+
+Builds that only show a download link need one manual update to get this
+capability.
 
 ## Public verification keys
 

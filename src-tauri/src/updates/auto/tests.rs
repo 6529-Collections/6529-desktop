@@ -1215,7 +1215,13 @@ impl Apply for FakeApply {
       Err("move it to Applications".into())
     }
   }
-  fn install(&self, installer: &Path, version: &str, relaunch: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    installer: &Path,
+    plan: &super::policy::Plan,
+    relaunch: bool,
+  ) -> Result<(), String> {
+    let version = plan.version.as_str();
     self
       .installs
       .lock()
@@ -1227,7 +1233,12 @@ impl Apply for FakeApply {
       Ok(())
     }
   }
-  fn go_back(&self, installer: Option<&Path>, version: &str) -> Result<(), String> {
+  fn go_back(
+    &self,
+    installer: Option<&Path>,
+    version: &str,
+    _files: Option<super::apply::Pair<'_>>,
+  ) -> Result<(), String> {
     self
       .backs
       .lock()
@@ -1235,7 +1246,12 @@ impl Apply for FakeApply {
       .push((installer.map(Path::to_path_buf), version.into()));
     Ok(())
   }
-  fn way_back_at_hand(&self, installer: Option<&Path>, _: &str) -> bool {
+  fn way_back_at_hand(
+    &self,
+    installer: Option<&Path>,
+    _: &str,
+    _files: Option<super::apply::Pair<'_>>,
+  ) -> bool {
     installer.is_some()
   }
 }
@@ -2500,4 +2516,92 @@ fn a_ready_retry_shows_restart_to_update_not_the_failed_try() {
   // Ready, but running from the disk image: U14, never "Restart to update".
   f.cannot_install = Some("move it to Applications".into());
   assert_eq!(id_of(&s, &f, NOW).0, "U14");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn appimage_installs_then_requires_the_main_page_or_a_permitted_rollback() {
+  use super::linux::LinuxSwap;
+  use std::os::unix::fs::PermissionsExt;
+  const OLD: &[u8] = b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0previous";
+  const NEW: &[u8] = b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0replacement";
+  for case in ["healthy", "recover", "disallowed", "changed", "corrupt"] {
+    let dir = temp(&format!("appimage-{case}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.join("Desktop.AppImage");
+    std::fs::write(&path, OLD).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut list = two();
+    for r in &mut list.releases {
+      r.files = vec![file(
+        &format!("6529-Desktop_{}_linux-x86_64.AppImage", r.version),
+        if r.version == RUNNING { OLD } else { NEW },
+      )];
+    }
+    let (base, _) = serve(move |_, _| ok(NEW));
+    let apply = LinuxSwap(Ok(path.clone()));
+    let fake = ok_apply();
+    let mut u = updater(&dir, &format!("{base}/desktop/releases.json"), &GOOD, &fake);
+    u.platform = Some(Platform::LinuxX64);
+    u.apply = &apply;
+    let download = u.on_list(&list, NOW, true, &mut zero_rng, &mut |_, _| {});
+    assert!(matches!(download, Outcome::Ready(_)), "{download:?}");
+    if case == "changed" {
+      std::fs::write(
+        &path,
+        b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0other",
+      )
+      .unwrap();
+      assert!(u.install(&list, NOW, true).is_err());
+      assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0other"
+      );
+      std::fs::remove_dir_all(&dir).unwrap();
+      continue;
+    }
+    assert_eq!(u.install(&list, NOW, case != "healthy").unwrap(), NEXT);
+    assert_eq!(std::fs::read(&path).unwrap(), NEW);
+    let slot = std::fs::read_dir(&dir)
+      .unwrap()
+      .flatten()
+      .find(|e| e.file_name().to_string_lossy().starts_with(".6529-update-"))
+      .unwrap()
+      .path();
+    let previous = slot.join("previous");
+    assert_eq!(std::fs::read(&previous).unwrap(), OLD);
+    u.running = NEXT.into();
+    assert!(!u.at_start(Some(&list), NOW + 1).unwrap());
+    assert!(!u.healthy(NOW + HEALTHY_SECS + 2, true));
+    assert!(previous.exists());
+    if case == "healthy" {
+      u.web_ready(NOW + 5);
+      assert!(u.healthy(NOW + 5 + HEALTHY_SECS, false));
+      assert!(!previous.exists());
+      assert_eq!(u.load().result.unwrap().word, "UPDATED");
+    } else {
+      if case == "disallowed" {
+        list.min_supported = Some(NEXT.into());
+      }
+      if case == "corrupt" {
+        std::fs::write(&previous, b"broken").unwrap();
+      }
+      for n in 1..MAX_LAUNCHES {
+        assert!(!u.at_start(Some(&list), NOW + 10 + u64::from(n)).unwrap());
+      }
+      let restored = u.at_start(Some(&list), NOW + 100).unwrap();
+      assert_eq!(restored, case == "recover");
+      if restored {
+        assert_eq!(std::fs::read(&path).unwrap(), OLD);
+        u.running = RUNNING.into();
+        assert!(!u.at_start(Some(&list), NOW + 101).unwrap());
+        assert_eq!(u.load().result.unwrap().word, "ROLLED_BACK");
+      } else {
+        assert_eq!(std::fs::read(&path).unwrap(), NEW);
+        assert!(previous.exists());
+      }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
 }

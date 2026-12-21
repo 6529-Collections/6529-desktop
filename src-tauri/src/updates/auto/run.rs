@@ -242,8 +242,16 @@ impl Updater<'_> {
       .check
       .running_build()
       .map_err(|e| format!("this build does not update itself: {e}"))?;
+    self.apply.verify_source(plan)?;
     self.fetch_checked(&self.staging(), &plan.version, &plan.file, progress)?;
     sweep(&self.staging(), &[plan.file.name.as_str()]);
+    if self.platform == Some(Platform::LinuxX64) {
+      let local = plan
+        .from_file
+        .as_ref()
+        .ok_or("This AppImage is missing from the release list")?;
+      return Ok(Some(Ready::of(&plan.from, local)));
+    }
     let wants_way_back = plan.back == Back::Yes && self.platform == Some(Platform::WindowsX64);
     if !wants_way_back {
       return Ok(None);
@@ -277,10 +285,14 @@ impl Updater<'_> {
     Ok(path)
   }
 
-  /// Installs the ready installer now (`relaunch`: "Restart to update";
-  /// without: at quit). The caller quits the app right after Ok on
-  /// Windows, and restarts it on macOS when `relaunch`.
+  /// Check the installed AppImage or saved Windows installer before offering a restart.
   fn verify_recovery(&self, plan: &Plan, s: &State) -> Result<(), String> {
+    self.apply.verify_source(plan)?;
+    if self.platform == Some(Platform::LinuxX64)
+      && !matches!((&plan.from_file, &s.way_back), (Some(f), Some(w)) if w.is(&plan.from, f))
+    {
+      return Err("The release list changed since the last AppImage check".into());
+    }
     if plan.back == Back::Yes && self.platform == Some(Platform::WindowsX64) {
       let wb = s.way_back.clone().ok_or("the way back is not kept")?;
       if !plan
@@ -298,6 +310,7 @@ impl Updater<'_> {
     Ok(())
   }
 
+  /// On macOS and Linux the app can restart as soon as the exchange succeeds.
   pub fn install(&self, feed: &Feed, now: u64, relaunch: bool) -> Result<String, String> {
     let plan = self.plan(feed, now).map_err(|n| n.to_string())?;
     let s = self.load();
@@ -320,7 +333,7 @@ impl Updater<'_> {
     self
       .edit(|s| s.begin_install(&plan, now))?
       .ok_or("an install is under way, or this release was refused")?;
-    match self.apply.install(&path, &plan.version, relaunch) {
+    match self.apply.install(&path, &plan, relaunch) {
       Ok(()) => Ok(plan.version),
       Err(e) => {
         let _ = self.edit(|s| s.install_not_started(now, &e));
@@ -358,7 +371,7 @@ impl Updater<'_> {
 
   /// At every start: the probation, and the way back when it failed,
   /// checked against the list held now (`feed`). `Ok(true)`: the way back
-  /// started; the app must quit (Windows) or restart (macOS).
+  /// started; the app must quit (Windows) or restart (macOS and Linux).
   pub fn at_start(&self, feed: Option<&Feed>, now: u64) -> Result<bool, String> {
     if let Err(error) = self.apply.repair() {
       (self.log)(&format!(
@@ -378,6 +391,33 @@ impl Updater<'_> {
     let list_allows = from
       .as_deref()
       .is_none_or(|f| self.back_allowed_now(feed, &s, f, now));
+    // Recovery reads both file records again from the verified list.
+    // The saved state alone cannot authorize an exchange.
+    let linux_files = (|| {
+      let platform = self.platform.filter(|p| *p == Platform::LinuxX64)?;
+      let feed = feed?;
+      let previous = from.as_deref()?;
+      let file =
+        |version: &str| platform.pick(feed.releases.iter().find(|r| r.version == version)?);
+      let old = file(previous)?;
+      let new = file(&self.running)?;
+      if !s.way_back.as_ref()?.is(previous, old)
+        || !matches!(&s.phase,
+         super::machine::Phase::Watching {sha256, ..} if sha256 == &new.sha256)
+      {
+        return None;
+      }
+      Some((
+        updater_6529::Artifact {
+          size: new.size,
+          sha256: &new.sha256,
+        },
+        updater_6529::Artifact {
+          size: old.size,
+          sha256: &old.sha256,
+        },
+      ))
+    })();
     let signed = self.check.running_build().is_ok();
     let at_hand = signed
       && match self.platform {
@@ -385,9 +425,9 @@ impl Updater<'_> {
           let p = self.way_back_dir().join(&w.name);
           still_matches(&p, w.size, &w.sha256) && self.check.installer(&p).is_ok()
         }),
-        Some(Platform::MacArm64 | Platform::MacX64) => from
+        Some(Platform::MacArm64 | Platform::MacX64 | Platform::LinuxX64) => from
           .as_deref()
-          .is_some_and(|f| self.apply.way_back_at_hand(None, f)),
+          .is_some_and(|f| self.apply.way_back_at_hand(None, f, linux_files)),
         None => false,
       };
     let was_going_back = matches!(s.phase, super::machine::Phase::GoingBack { .. });
@@ -406,7 +446,7 @@ impl Updater<'_> {
           Some(Platform::WindowsX64) => wb_path.as_deref(),
           _ => None,
         };
-        match self.apply.go_back(installer, &to) {
+        match self.apply.go_back(installer, &to, linux_files) {
           Ok(()) => Ok(true),
           Err(e) => {
             s.go_back_failed(now, &e);
@@ -438,10 +478,26 @@ impl Updater<'_> {
 
   /// True when the probation passed now.
   pub fn healthy(&self, now: u64, clean_quit: bool) -> bool {
-    let passed = self
-      .edit(|s| s.healthy(&self.running, now, clean_quit))
-      .unwrap_or(false);
+    let outcome = self.edit(|s| {
+      let recovery = match (&s.phase, &s.way_back) {
+        (super::machine::Phase::Watching { sha256, .. }, Some(previous))
+          if self.platform == Some(Platform::LinuxX64) =>
+        {
+          Some((sha256.clone(), previous.clone()))
+        }
+        _ => None,
+      };
+      (s.healthy(&self.running, now, clean_quit), recovery)
+    });
+    let Ok((passed, recovery)) = outcome else {
+      return false;
+    };
     if passed {
+      if let Some((digest, previous)) = recovery {
+        if let Err(e) = self.apply.confirmed(&digest, &previous) {
+          (self.log)(&format!("Could not retire the previous AppImage ({e})"));
+        }
+      }
       let _ = std::fs::remove_dir_all(self.way_back_dir());
       sweep(&self.staging(), &[]);
     }

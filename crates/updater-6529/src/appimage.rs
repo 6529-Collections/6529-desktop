@@ -1,0 +1,358 @@
+//! Replace a per-user Linux AppImage in its original directory.
+//! The caller supplies both file records from its verified list. It must
+//! authorize rollback again and confirm health before retiring the old file.
+use crate::Artifact;
+use rustix::fs::{
+    flock, fstatvfs, mkdirat, open, openat, renameat_with, unlinkat, AtFlags, FlockOperation, Mode,
+    OFlags, RenameFlags, StatVfsMountFlags,
+};
+use rustix::io::Errno;
+use rustix::process::{geteuid, getuid};
+use sha2::{Digest, Sha256};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Seek};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+const DIR: OFlags = OFlags::DIRECTORY
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW);
+const PREVIOUS: &str = "previous";
+
+fn ensure(ok: bool, message: &'static str) -> io::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::other(message))
+    }
+}
+
+fn owned(file: &File, dir: bool) -> io::Result<()> {
+    let m = file.metadata()?;
+    ensure(
+        m.uid() == geteuid().as_raw()
+            && m.mode() & 0o7022 == 0
+            && if dir {
+                m.is_dir() && m.mode() & 0o300 == 0o300
+            } else {
+                m.is_file() && m.nlink() == 1 && m.mode() & 0o100 != 0
+            },
+        "The AppImage needs a writable folder and a single executable file owned by this user",
+    )
+}
+
+fn image(dir: &File, name: &Path) -> io::Result<File> {
+    let file = File::from(openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    owned(&file, false)?;
+    header(file)
+}
+
+/// Check the Type 2 AppImage header before any file can run. The release
+/// list supplies the digest that authenticates the entire file.
+fn header(mut file: File) -> io::Result<File> {
+    let mut bytes = [0; 20];
+    file.read_exact(&mut bytes)?;
+    ensure(
+        &bytes[..6] == b"\x7fELF\x02\x01"
+            && &bytes[8..11] == b"AI\x02"
+            && u16::from_le_bytes([bytes[18], bytes[19]]) == 62,
+        "Expected an x86-64 Type 2 AppImage",
+    )?;
+    file.rewind()?;
+    Ok(file)
+}
+
+pub fn download(path: &Path) -> io::Result<File> {
+    let file = File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    let m = file.metadata()?;
+    ensure(
+        m.is_file() && m.nlink() == 1 && m.uid() == geteuid().as_raw() && m.mode() & 0o022 == 0,
+        "Expected a private download",
+    )?;
+    header(file)
+}
+
+/// Locate the outer file. An unpacked binary or an inherited APPIMAGE
+/// variable on its own is insufficient.
+pub fn running(inner: &Path) -> io::Result<PathBuf> {
+    let path = |key| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| io::Error::other("Open the installed AppImage to update it"))
+    };
+    let app = path("APPIMAGE")?;
+    let root = path("APPDIR")?.canonicalize()?;
+    let exe = std::env::current_exe()?.canonicalize()?;
+    ensure(
+        !inner.is_absolute()
+            && !inner.as_os_str().is_empty()
+            && root.parent().is_some()
+            && exe.starts_with(&root)
+            && exe == root.join(inner)
+            && !app.starts_with(&root),
+        "This program did not start in the installed AppImage",
+    )?;
+    Ok(app)
+}
+
+/// All name changes use descriptors for the two directories. An advisory
+/// lock serializes cooperating updaters for this installation. Other code
+/// running as the same user still has the user's file permissions.
+pub struct AppImage {
+    dir: File,
+    name: OsString,
+    slot: File,
+}
+
+impl Drop for AppImage {
+    fn drop(&mut self) {
+        // A child between fork and exec can still hold the same open file
+        // description. Unlock explicitly so the next check can run at once.
+        let _ = flock(&self.slot, FlockOperation::Unlock);
+    }
+}
+
+impl AppImage {
+    fn location(path: &Path) -> io::Result<(File, OsString)> {
+        ensure(
+            !geteuid().is_root() && geteuid() == getuid(),
+            "Use your regular account to update the AppImage",
+        )?;
+        ensure(
+            path.is_absolute() && path.canonicalize()? == path,
+            "Use the original AppImage path",
+        )?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing AppImage folder"))?;
+        let dir = File::from(open(parent, DIR, Mode::empty())?);
+        owned(&dir, true)?;
+        ensure(
+            !fstatvfs(&dir)?
+                .f_flag
+                .intersects(StatVfsMountFlags::RDONLY | StatVfsMountFlags::NOEXEC),
+            "The AppImage needs a writable folder that allows programs to run",
+        )?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("Missing AppImage name"))?
+            .to_owned();
+        Ok((dir, name))
+    }
+
+    /// Read the running file without creating staging files.
+    pub fn inspect(path: &Path) -> io::Result<File> {
+        let (dir, name) = Self::location(path)?;
+        image(&dir, name.as_ref())
+    }
+
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let (dir, name) = Self::location(path)?;
+        image(&dir, name.as_ref())?;
+        let folder = format!(".6529-update-{:x}", Sha256::digest(name.as_encoded_bytes()));
+        match mkdirat(&dir, &folder, Mode::RWXU) {
+            Ok(()) => dir.sync_all()?,
+            Err(Errno::EXIST) => (),
+            Err(e) => return Err(e.into()),
+        }
+        let slot = File::from(openat(&dir, &folder, DIR, Mode::empty())?);
+        owned(&slot, true)?;
+        ensure(
+            slot.metadata()?.mode() & 0o077 == 0,
+            "The update folder must be private",
+        )?;
+        flock(&slot, FlockOperation::NonBlockingLockExclusive)?;
+        Ok(Self { dir, name, slot })
+    }
+
+    fn current(&self, record: Artifact<'_>) -> io::Result<()> {
+        ensure(
+            record.matches(image(&self.dir, self.name.as_ref())?)?,
+            "The installed AppImage differs from the release list",
+        )
+    }
+
+    fn previous(&self, record: Artifact<'_>) -> io::Result<()> {
+        ensure(
+            record.matches(image(&self.slot, PREVIOUS.as_ref())?)?,
+            "The saved AppImage differs from the release list",
+        )
+    }
+
+    /// A slot left by any previous run must be checked before reuse.
+    pub fn occupied(&self) -> io::Result<bool> {
+        match rustix::fs::statat(&self.slot, PREVIOUS, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn can_restore(&self, current: Artifact<'_>, previous: Artifact<'_>) -> bool {
+        self.current(current).is_ok() && self.previous(previous).is_ok()
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        self.dir.sync_all()?;
+        self.slot.sync_all()
+    }
+
+    fn exchange(
+        &self,
+        before: Artifact<'_>,
+        after: Artifact<'_>,
+        permitted: impl FnOnce() -> bool,
+    ) -> io::Result<()> {
+        ensure(
+            before != after,
+            "The release list names the same file twice",
+        )?;
+        self.current(before)?;
+        self.previous(after)?;
+        let swap = || {
+            renameat_with(
+                &self.dir,
+                &self.name,
+                &self.slot,
+                PREVIOUS,
+                RenameFlags::EXCHANGE,
+            )
+        };
+        if !permitted() {
+            // Both names still refer to the checked pre-exchange files. Do
+            // not leave a withdrawn candidate in the only recovery slot.
+            self.confirm(before, after)?;
+            return Err(io::Error::other("The application paused the update"));
+        }
+        swap()?;
+        let verify = || {
+            self.sync()
+                .and_then(|_| self.current(after))
+                .and_then(|_| self.previous(before))
+        };
+        if let Err(e) = verify() {
+            // Undo only our exchange. Never delete either copy after a failed check.
+            swap()?;
+            self.sync()?;
+            self.current(before)?;
+            self.previous(after)?;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Stage on the same filesystem. If a process stopped just before the
+    /// exchange, reuse only a complete copy of this exact candidate.
+    pub fn install(
+        &self,
+        source: &Path,
+        before: Artifact<'_>,
+        after: Artifact<'_>,
+    ) -> io::Result<()> {
+        self.install_if(source, before, after, || true)
+    }
+
+    /// The application can withdraw permission just before the exchange,
+    /// after staging and checking both files. A later retry must match them.
+    pub fn install_if(
+        &self,
+        source: &Path,
+        before: Artifact<'_>,
+        after: Artifact<'_>,
+        permitted: impl FnOnce() -> bool,
+    ) -> io::Result<()> {
+        self.current(before)?;
+        match self.previous(after) {
+            Ok(()) => return self.exchange(before, after, permitted),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        let source = download(source)?;
+        // This scratch name can be a partial write from an interrupted attempt.
+        // Under the exclusive lock discard it without following any links.
+        let temp = "incoming";
+        match unlinkat(&self.slot, temp, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => (),
+            Err(e) => return Err(e.into()),
+        }
+        let target = File::from(openat(
+            &self.slot,
+            temp,
+            OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let staged = (|| -> io::Result<()> {
+            ensure(
+                after.stage(source, &target)?,
+                "The new AppImage differs from the release list",
+            )?;
+            target.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+            target.sync_all()?;
+            drop(target);
+            renameat_with(
+                &self.slot,
+                temp,
+                &self.slot,
+                PREVIOUS,
+                RenameFlags::NOREPLACE,
+            )?;
+            Ok(())
+        })();
+        if let Err(e) = staged {
+            let _ = unlinkat(&self.slot, temp, AtFlags::empty());
+            return Err(e);
+        }
+        self.slot.sync_all()?;
+        self.exchange(before, after, permitted)
+    }
+
+    /// The caller checks current rollback policy first. A failed exchange
+    /// leaves both copies on disk.
+    pub fn restore(&self, current: Artifact<'_>, previous: Artifact<'_>) -> io::Result<()> {
+        self.exchange(current, previous, || true)
+    }
+
+    /// Call only when the selected release has passed the product's checks.
+    pub fn confirm(&self, current: Artifact<'_>, previous: Artifact<'_>) -> io::Result<()> {
+        self.current(current)?;
+        self.previous(previous)?;
+        unlinkat(&self.slot, PREVIOUS, AtFlags::empty())?;
+        self.slot.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn releasing_the_lock_does_not_wait_for_an_inherited_descriptor() {
+        let path = std::env::temp_dir().join(format!("appimage-lock-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let slot = File::open(&path).unwrap();
+        flock(&slot, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let inherited = slot.try_clone().unwrap();
+        let lock = AppImage {
+            dir: File::open(&path).unwrap(),
+            name: "example".into(),
+            slot,
+        };
+        let next = File::open(&path).unwrap();
+        assert!(flock(&next, FlockOperation::NonBlockingLockExclusive).is_err());
+        drop(lock);
+        flock(&next, FlockOperation::NonBlockingLockExclusive).unwrap();
+        drop(inherited);
+        std::fs::remove_dir(path).unwrap();
+    }
+}

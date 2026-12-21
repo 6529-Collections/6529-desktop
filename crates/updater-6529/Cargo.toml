@@ -1,0 +1,17 @@
+[package]
+name = "updater-6529"
+version = "0.1.0"
+description = "Package checks and recovery for 6529 applications"
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+sha2 = "=0.10.9"
+
+[features]
+appimage = ["dep:rustix"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"], optional = true }

@@ -16,7 +16,7 @@
 //   validator's model (src/updates/auto.rs): checks on a schedule, downloads
 //   after a random wait, checks the file, installs at quit or on "Restart
 //   to update", watches the new release and goes back if it does not run.
-//   getInfo says `supportsInAppUpdates: true`.
+//   getInfo checks whether this installation supports in-app updates.
 
 #[cfg(not(feature = "auto-install"))]
 use serde_json::json;
@@ -249,8 +249,21 @@ pub fn on_exit(app: &AppHandle) {
   let _ = app;
 }
 
-/// Whether this build installs its own updates (getInfo).
-pub const SUPPORTS_IN_APP_UPDATES: bool = cfg!(feature = "auto-install");
+/// Unpacked binaries and shared or read-only folders use the download page.
+pub fn supports_in_app_updates() -> bool {
+  #[cfg(all(feature = "auto-install", target_os = "linux", target_arch = "x86_64"))]
+  {
+    crate::updates::auto::linux::running()
+      .is_ok_and(|path| updater_6529::appimage::AppImage::inspect(&path).is_ok())
+  }
+  #[cfg(not(all(feature = "auto-install", target_os = "linux", target_arch = "x86_64")))]
+  {
+    cfg!(all(
+      feature = "auto-install",
+      any(windows, target_os = "macos")
+    ))
+  }
+}
 
 #[cfg(feature = "auto-install")]
 mod auto {
@@ -343,7 +356,17 @@ mod auto {
         Err(_) => Box::new(Unsupported),
       }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+      use crate::updates::auto::linux::{running, LinuxSwap};
+      let _ = app;
+      Box::new(LinuxSwap(running()))
+    }
+    #[cfg(not(any(
+      windows,
+      target_os = "macos",
+      all(target_os = "linux", target_arch = "x86_64")
+    )))]
     {
       let _ = app;
       Box::new(crate::updates::auto::apply::Unsupported)
@@ -598,9 +621,9 @@ mod auto {
         // server, the window and the engine): on Windows quit now, so the
         // installer of the release before does not wait behind a window
         // and a Node server that are about to start.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         std::process::exit(0);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
           let app2 = app.clone();
           std::thread::spawn(move || {
@@ -662,7 +685,7 @@ mod auto {
   }
 
   /// Windows: quit so the installer can replace the app (it starts it
-  /// again). macOS: the new app is in place: start it.
+  /// again). On macOS and Linux the new program already occupies the old path.
   ///
   /// Windows, if the quit is slow or stuck (6529bot review of PR #2): the
   /// installer (`/P` here, `/S` at quit) does not wait for it. Tauri's NSIS
@@ -672,9 +695,9 @@ mod auto {
   /// that end with the app. The installer is started first and the quit
   /// follows 300 ms later only so the page gets this command's answer.
   fn quit_for_install(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     app.restart();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     app.exit(0);
   }
 

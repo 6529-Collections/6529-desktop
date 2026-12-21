@@ -71,8 +71,7 @@ pub fn download_feed(answer: &Result<Verdict, Error>, held: Option<Feed>) -> Opt
 }
 
 fn lists_linux_appimage(release: &Release) -> bool {
-  let want = format!("6529-Desktop_{}_linux-x86_64.AppImage", release.version);
-  release.files.iter().filter(|f| f.name == want).count() == 1
+  Platform::LinuxX64.pick(release).is_some()
 }
 
 pub fn assess(feed: &Feed, current: &str, channel: &str, now: u64) -> Result<Verdict, Error> {

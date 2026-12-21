@@ -119,7 +119,7 @@ pub fn info_payload(
     "port": port,
     // auto-update: true only in builds that install their own updates
     // (Cargo feature auto-install, production packaging).
-    "supportsInAppUpdates": crate::bridge::updater::SUPPORTS_IN_APP_UPDATES,
+    "supportsInAppUpdates": crate::bridge::updater::supports_in_app_updates(),
     // wallet-forwarding: window.desktopWallet forwards signature requests
     // to the system browser (docs/wallet-forwarding.md). The website enables
     // its browser-wallet connector only when this is true.
@@ -164,7 +164,13 @@ mod tests {
     assert_eq!(v["port"], 5963);
     assert_eq!(v["scheme"], "localcore6529");
     assert_eq!(v["app_version"], "0.1.0");
-    assert_eq!(v["supportsInAppUpdates"], cfg!(feature = "auto-install"));
+    assert_eq!(
+      v["supportsInAppUpdates"],
+      cfg!(all(
+        feature = "auto-install",
+        any(windows, target_os = "macos")
+      ))
+    );
     assert_eq!(v["supportsWalletForwarding"], true);
     assert_eq!(v["supportsCalls"], !cfg!(target_os = "linux"));
     assert_eq!(v["ipfsStatus"], "disabled");
