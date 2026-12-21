@@ -502,3 +502,7 @@ impl Apply for Unsupported {
     false
   }
 }
+
+#[cfg(all(target_os = "macos", test))]
+#[path = "macos_qualification.rs"]
+mod macos_qualification;

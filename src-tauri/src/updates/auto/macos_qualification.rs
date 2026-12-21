@@ -1,0 +1,117 @@
+// The ignored test runs from an ad-hoc app that tests/macos/updater.py builds.
+use super::{checked_swap, mac_rename, Apply, MacSwap};
+use crate::updates::auto::{
+  osverify::macos,
+  policy::{Back, Plan},
+};
+use crate::updates::feed::ReleaseFile;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::process::Command;
+
+fn probe(app: &Path, expected: &str, launch: bool) -> Result<(), String> {
+  MacSwap::run(
+    "/usr/bin/codesign",
+    &[
+      "--verify".as_ref(),
+      "--deep".as_ref(),
+      "--strict".as_ref(),
+      app.as_os_str(),
+    ],
+  )?;
+  if MacSwap::version_of(app).as_deref() != Some(expected) {
+    return Err(format!("unexpected bundle version, expected {expected}"));
+  }
+  let mut cmd = Command::new(app.join("Contents/MacOS/probe"));
+  if !launch {
+    cmd.arg("--version");
+  }
+  let output = cmd.output().map_err(|e| e.to_string())?;
+  if String::from_utf8_lossy(&output.stdout).trim() != expected {
+    return Err(format!("unexpected executable, expected {expected}"));
+  }
+  if !output.status.success() {
+    return Err(format!("launch failed with {:?}", output.status.code()));
+  }
+  Ok(())
+}
+
+#[test]
+#[ignore = "requires the disposable app bundles from tests/macos/updater.py"]
+fn bundles() {
+  let driver = MacSwap::installed().unwrap();
+  let root = driver.parent().unwrap();
+  assert_eq!(
+    root.canonicalize().unwrap(),
+    std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+      .canonicalize()
+      .unwrap()
+  );
+  let mac = MacSwap {
+    staging: root.join("work"),
+  };
+  std::fs::create_dir(&mac.staging).unwrap();
+  let dmg = root.join("test.dmg");
+  let data = std::fs::read(&dmg).unwrap();
+  let plan = Plan {
+    from: "1.0.0".into(),
+    version: "1.0.1".into(),
+    urgent: false,
+    back: Back::Yes,
+    file: ReleaseFile {
+      name: "test.dmg".into(),
+      size: data.len() as u64,
+      sha256: format!("{:x}", Sha256::digest(&data)),
+    },
+    from_file: None,
+  };
+  mac.can_install().unwrap();
+  assert!(macos::running_app(&std::env::current_exe().unwrap())
+    .unwrap_err()
+    .contains("signed release"));
+  assert!(macos::dmg(&dmg).unwrap_err().contains("Developer ID"));
+  let error = mac
+    .install(&dmg, &plan, false, &mut || panic!("unexpected swap"))
+    .unwrap_err();
+  assert!(error.contains("codesign refuses"), "{error}");
+  assert_eq!(MacSwap::version_of(&driver).as_deref(), Some("1.0.0"));
+  assert!(!mac.previous(&driver).exists());
+  assert!(!mac.way_back_at_hand(None, "1.0.0", None));
+  let mount = mac.staging.join("mnt");
+  if mount.exists() {
+    std::fs::remove_dir(mount).unwrap();
+  }
+  println!("Desktop rejected the ad-hoc driver, disk image and mounted app.");
+
+  // Test the exchange separately. Only these disposable fixtures use probe.
+  let app = |version: &str| root.join(version).join(MacSwap::APP);
+  let live = app("1.0.0");
+  let check = |path: &Path, version: &str| probe(path, version, path == live);
+  let exchange = |slot: &Path, new: &str, old: &str| {
+    checked_swap(&live, slot, new, old, mac_rename::exchange, check)
+  };
+  let mut current = "1.0.0";
+  for next in ["1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.7"] {
+    let slot = app(next);
+    let result = exchange(&slot, next, current);
+    if next == "1.0.3" {
+      assert_eq!(result.unwrap_err(), "launch failed with Some(19)");
+      probe(&live, current, true).unwrap();
+      probe(&slot, next, false).unwrap();
+      println!("The new app failed to start. Desktop restored {current}.");
+      continue;
+    }
+    result.unwrap();
+    probe(&live, next, true).unwrap();
+    probe(&slot, current, true).unwrap();
+    if next == "1.0.2" {
+      exchange(&slot, current, next).unwrap();
+      probe(&live, current, true).unwrap();
+      exchange(&slot, next, current).unwrap();
+      probe(&live, next, true).unwrap();
+    }
+    println!("Installed {next} and launched the previous copy {current}.");
+    current = next;
+  }
+  assert_eq!(current, "1.0.7");
+}

@@ -1,0 +1,52 @@
+name: macOS updater
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/macos-updater.yml
+      - crates/updater-6529/**
+      - rust-toolchain.toml
+      - src-tauri/**
+      - packaging/macos/**
+      - tests/macos/**
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-updater-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    name: Disk image and rollback (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    env:
+      AWS_LC_SYS_CMAKE_BUILDER: "0"
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the runner and the shared updater
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(sysctl -in sysctl.proc_translated)" != 1
+          rustup show active-toolchain
+          python3 -IB crates/updater-6529/verify.py
+      - name: Reject ad-hoc releases and exercise native bundle recovery
+        run: python3 -IB tests/macos/updater.py
