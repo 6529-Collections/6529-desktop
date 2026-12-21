@@ -29,7 +29,7 @@ const webSrc = path.resolve(argValue("--web"));
 const output = path.resolve(argValue("--out"));
 const buildSource = require("./build-source.cjs");
 const ref = argValue("--ref", { optional: true });
-const commit = argValue("--commit", { optional: true });
+let commit = argValue("--commit", { optional: true });
 const mergeHeads = argValue("--merge-heads", { optional: true });
 const webDir = __dirname;
 
@@ -72,7 +72,7 @@ let walletTables;
 try {
   if (mergeHeads) fail("Commit the merged website before assembly");
   walletTables = builtTableHashes(webSrc);
-  buildSource.verify(webSrc, commit);
+  commit = buildSource.verify(webSrc, commit).website_commit;
 } catch (error) {
   fail(error.message);
 }

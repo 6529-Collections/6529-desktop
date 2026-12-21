@@ -214,7 +214,7 @@ impl RpcClient {
     params: Value,
     log: &dyn Fn(&str),
   ) -> Result<Value, RpcError> {
-    self.call_until(chain_id, method, params, log, Instant::now() + CALL_TIMEOUT)
+    self.call_until(chain_id, method, params, log, None)
   }
 
   fn call_until(
@@ -223,9 +223,14 @@ impl RpcClient {
     method: &str,
     params: Value,
     log: &dyn Fn(&str),
-    deadline: Instant,
+    deadline: Option<Instant>,
   ) -> Result<Value, RpcError> {
+    // The request-start lookup gives each endpoint a fresh timeout. Only
+    // transaction verification shares one deadline across calls and retries.
     let remaining = || {
+      let Some(deadline) = deadline else {
+        return Ok(CALL_TIMEOUT);
+      };
       deadline
         .checked_duration_since(Instant::now())
         .ok_or(RpcError::Transport)
@@ -413,7 +418,7 @@ impl TxVerifier for RpcVerifier {
         "eth_getTransactionByHash",
         json!([hash_text]),
         log,
-        deadline,
+        Some(deadline),
       ) {
         Ok(Value::Null) => answered = true,
         Ok(_) if Instant::now() >= deadline => return Verdict::RpcUnavailable,
@@ -517,6 +522,38 @@ mod tests {
   }
 
   fn quiet(_: &str) {}
+
+  #[test]
+  fn start_block_fallback_has_its_own_timeout() {
+    struct Fallback;
+    impl Transport for Fallback {
+      fn call(
+        &self,
+        url: &str,
+        method: &str,
+        _: Value,
+        timeout: Duration,
+      ) -> Result<Value, RpcError> {
+        assert_eq!(timeout, CALL_TIMEOUT);
+        match (url, method) {
+          ("first", _) => Err(RpcError::Transport),
+          ("second", "eth_chainId") => Ok(json!("0x1")),
+          ("second", "eth_blockNumber") => Ok(json!("0x100")),
+          _ => panic!("unexpected endpoint or method"),
+        }
+      }
+    }
+    let client = RpcClient::with_endpoints(
+      vec![(1, vec!["first".into(), "second".into()])],
+      Arc::new(Fallback),
+    );
+    assert_eq!(
+      client
+        .call(1, "eth_blockNumber", json!([]), &quiet)
+        .unwrap(),
+      json!("0x100")
+    );
+  }
 
   const FROM: &str = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
   const TO: &str = "0x26bbea7803dcac346d5f5f135b57cf2c752a02be";

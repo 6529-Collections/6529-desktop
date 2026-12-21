@@ -4,7 +4,7 @@
 // setBadge, like Electron's `notifications:show` / `notifications:set-badge`.
 //
 // - Notifications are native: Windows toasts (WinRT, `windows` crate) and
-//   macOS user notifications (mac-notification-sys). Clicking one restores and
+//   macOS user notifications (Notification Center). Clicking one restores and
 //   focuses the main window and emits `notification-navigate` with
 //   `{ path, targetAddress, targetProfileId, targetProfileHandle }`, which the
 //   page receives through `window.api.onNotificationNavigate`. Each
@@ -264,6 +264,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   {
     // Fails harmlessly when the app is not bundled (dev runs).
     let _ = mac_notification_sys::set_application(&app.config().identifier);
+    mac::install(app)?;
   }
   Ok(())
 }
@@ -423,31 +424,86 @@ fn show_native(
   payload: Value,
   delivery: Delivery,
 ) -> Result<(), String> {
-  let click_app = app.clone();
+  let id = app
+    .state::<NotificationState>()
+    .clicks
+    .lock()
+    .map_err(|_| "notifications unavailable")?
+    .remember(payload);
   let (title, body) = (title.to_string(), body.to_string());
-  // send() with wait_for_click blocks until the notification is clicked or
-  // dismissed, so it runs on its own thread.
-  std::thread::spawn(move || {
-    let send = || {
-      mac_notification_sys::Notification::new()
-        .title(&title)
-        .message(&body)
-        .wait_for_click(true)
-        .send()
-    };
-    let response = send().or_else(|_| send());
-    if response.is_ok() {
+  app
+    .run_on_main_thread(move || {
+      mac::show(&id, &title, &body);
+      // Notification Center now owns the banner. An unanswered banner
+      // consumes neither a delivery slot nor a waiting thread.
       delivery.delivered();
-    }
-    match response {
-      Ok(mac_notification_sys::NotificationResponse::Click) => on_click(&click_app, payload),
-      Ok(_) => {}
-      Err(err) => {
-        crate::web_server::log_host(&click_app, &format!("could not show notification: {err}"))
+    })
+    .map_err(|_| "Could not queue the notification".into())
+}
+
+// Keep the existing NSUserNotification API and app identity. A single
+// delegate receives clicks for all banners through the bounded click map.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+mod mac {
+  use objc2::rc::Retained;
+  use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+  use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+  use objc2_foundation::{
+    NSString, NSUserNotification, NSUserNotificationCenter, NSUserNotificationCenterDelegate,
+  };
+  use tauri::AppHandle;
+
+  define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "Desktop6529NotificationDelegate"]
+    #[ivars = AppHandle]
+    struct NotificationDelegate;
+
+    unsafe impl NSObjectProtocol for NotificationDelegate {}
+
+    unsafe impl NSUserNotificationCenterDelegate for NotificationDelegate {
+      #[unsafe(method(userNotificationCenter:shouldPresentNotification:))]
+      fn should_present(
+        &self,
+        _center: &NSUserNotificationCenter,
+        _note: &NSUserNotification,
+      ) -> bool {
+        true
+      }
+
+      #[unsafe(method(userNotificationCenter:didActivateNotification:))]
+      fn activated(&self, center: &NSUserNotificationCenter, note: &NSUserNotification) {
+        if let Some(id) = note.identifier() {
+          let app = self.ivars();
+          super::on_click(app, super::click_payload(app, &id.to_string()));
+          center.removeDeliveredNotification(note);
+        }
       }
     }
-  });
-  Ok(())
+  );
+
+  pub(super) fn install(app: &AppHandle) -> Result<(), &'static str> {
+    let mtm = MainThreadMarker::new().ok_or("Notification setup requires the main thread")?;
+    let delegate = mtm.alloc::<NotificationDelegate>().set_ivars(app.clone());
+    // SAFETY: NSObject's designated initializer, on the main thread.
+    let delegate: Retained<NotificationDelegate> = unsafe { msg_send![super(delegate), init] };
+    let center = NSUserNotificationCenter::defaultUserNotificationCenter();
+    // SAFETY: the property is unretained. Keep this one delegate alive
+    // for the life of the process, as for the WebKit navigation delegate.
+    unsafe { center.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+    std::mem::forget(delegate);
+    Ok(())
+  }
+
+  pub(super) fn show(id: &str, title: &str, body: &str) {
+    let note = NSUserNotification::new();
+    note.setIdentifier(Some(&NSString::from_str(id)));
+    note.setTitle(Some(&NSString::from_str(title)));
+    note.setInformativeText(Some(&NSString::from_str(body)));
+    NSUserNotificationCenter::defaultUserNotificationCenter().deliverNotification(&note);
+  }
 }
 
 #[cfg(target_os = "linux")]

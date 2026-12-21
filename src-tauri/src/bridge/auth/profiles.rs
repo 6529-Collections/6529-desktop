@@ -384,7 +384,18 @@ impl ProfileStorage {
     }
     match operation {
       Transaction::Read => return Ok(snapshot["transactions"].get(&address).cloned()),
-      Transaction::Save(event) => snapshot["transactions"][&address] = event,
+      Transaction::Save(mut event) => {
+        let old = &snapshot["transactions"][&address];
+        if let Some(hash) = event["transactionHash"]
+          .as_str()
+          .or_else(|| event["value"].as_str())
+        {
+          if old["delivered"] == true && (old["value"] == hash || old["transactionHash"] == hash) {
+            event["delivered"] = Value::Bool(true);
+          }
+        }
+        snapshot["transactions"][&address] = event;
+      }
       Transaction::Acknowledge(hash) => {
         let Some(event) = snapshot["transactions"].get_mut(&address) else {
           return Ok(None);
@@ -733,6 +744,18 @@ mod tests {
       .unwrap();
     assert_eq!(record["delivered"], true);
     assert_eq!(record["transactionHash"], "private-example-hash");
+    let save = |hash: &str| {
+      reopened
+        .transaction(
+          BACKEND,
+          A,
+          Transaction::Save(json!({"chainId": 1, "ok": true, "value": hash})),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(save("private-example-hash")["delivered"], true);
+    assert!(save("another-hash").get("delivered").is_none());
     reopened
       .save(
         BACKEND,

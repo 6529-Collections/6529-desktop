@@ -35,11 +35,14 @@ const withNavIndex = function (state, index) {
   out[NAV_INDEX] = index;
   return out;
 };
+let navStorageDirty = false;
 const saveNavTrack = function () {
   try {
     window.sessionStorage.setItem(NAV_SESSION, JSON.stringify(navTrack));
+    navStorageDirty = false;
   } catch (e) {
-    // Storage unavailable: positions still work within this document.
+    // An older value may still be readable.
+    navStorageDirty = true;
   }
 };
 const loadNavTrack = function () {
@@ -116,7 +119,7 @@ if (hasNavigationApi) {
     if (index !== null) {
       const saved = loadNavTrack();
       navTrack.current = index;
-      navTrack.max = Math.max(index, saved ? saved.max : navTrack.max);
+      navTrack.max = Math.max(index, saved && !navStorageDirty ? saved.max : navTrack.max);
     } else {
       // A new fragment entry (location.hash = ...): it follows this one.
       navTrack.current += 1;

@@ -489,21 +489,17 @@ impl Updater<'_> {
     };
     let me = policy::own_on(feed, &self.running, self.channel);
     let cur = Version::parse(&me.current).ok();
-    let plan = self.plan(feed, now);
-    let newest = plan
-      .as_ref()
-      .ok()
-      .and_then(|p| feed.releases.iter().find(|r| r.version == p.version));
-    if let Err(n @ (Nothing::NotAllowed(_) | Nothing::StaleList)) = &plan {
-      f.checked = Some(Err(crate::updates::Error::Invalid(n.to_string())));
-    }
-    f.newer = newest.map(|r| (r.version.clone(), r.is_urgent()));
-    if let Some(r) = newest {
-      f.notes = Some(r.notes.clone());
-      f.notes_url = r
-        .notes_url
-        .clone()
-        .filter(|u| crate::updates::feed::https(u) && !u.contains(char::is_whitespace));
+    use crate::updates::check::{assess_with, Verdict};
+    match assess_with(feed, &self.running, self.channel, now, self.platform) {
+      Ok(Verdict::Available { release, .. }) => {
+        f.newer = Some((release.version.clone(), release.is_urgent()));
+        f.notes = Some(release.notes);
+        f.notes_url = release
+          .notes_url
+          .filter(|u| crate::updates::feed::https(u) && !u.contains(char::is_whitespace));
+      }
+      Ok(Verdict::Current { .. }) => {}
+      Err(err) => f.checked = Some(Err(err)),
     }
     f.unsafe_reason = feed
       .unsafe_versions
@@ -530,15 +526,18 @@ impl Updater<'_> {
         .err()
         .or_else(|| self.apply.can_install().err())
         .or_else(|| {
+          if self.platform.is_none() {
+            return Some("Download this update manually".into());
+          }
           let s = self.load();
-          let p = plan.as_ref().ok()?;
+          let p = self.plan(feed, now).ok()?;
           let r = s.ready.as_ref()?;
           if !r.is(&p.version, &p.file)
             || !still_matches(&self.staging().join(&r.name), r.size, &r.sha256)
           {
             return Some("The downloaded update needs to be checked again".into());
           }
-          self.verify_recovery(p, &s).err()
+          self.verify_recovery(&p, &s).err()
         });
     }
     f

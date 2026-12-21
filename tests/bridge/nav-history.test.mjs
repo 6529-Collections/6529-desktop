@@ -54,7 +54,10 @@ function makeTab(navigation) {
       navigation,
       sessionStorage: {
         getItem: (k) => (session.has(k) ? session.get(k) : null),
-        setItem: (k, v) => session.set(k, String(v)),
+        setItem: (k, v) => {
+          if (tab.failWrites) throw new Error("Storage full");
+          session.set(k, String(v));
+        },
       },
       addEventListener: (type, cb) => (listeners[type] ||= []).push(cb),
       history: {
@@ -142,6 +145,19 @@ test("full document loads, reload and back to an earlier document", async () => 
   assert.deepEqual(await state(tab), { canGoBack: true, canGoForward: true });
   await tab.back();
   assert.deepEqual(await state(tab), { canGoBack: false, canGoForward: true });
+});
+
+test("Back keeps Forward when storage reads succeed but writes fail", async () => {
+  const tab = makeTab();
+  const h = tab.load("/").window.history;
+  tab.failWrites = true;
+  h.pushState(null, "", "/b");
+  tab.api.goBack();
+  await tick();
+  assert.equal((await state(tab)).canGoForward, true);
+  tab.api.goForward();
+  await tick();
+  assert.equal((await state(tab)).canGoBack, true);
 });
 
 test("a partial Navigation API still supports Forward", async () => {

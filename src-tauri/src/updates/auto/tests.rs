@@ -1745,6 +1745,25 @@ fn every_state_has_its_standard_id_and_words() {
 }
 
 #[test]
+fn manual_downloads_keep_the_checked_list_and_release_notes() {
+  let dir = temp("manual-facts");
+  let apply = ok_apply();
+  let mut u = updater(&dir, "https://6529.io/desktop/releases.json", &GOOD, &apply);
+  u.platform = None;
+  let mut list = two();
+  let facts = |feed: &Feed| u.facts(Some(feed), Some(Ok(())), Some(NOW), None, NOW);
+  assert!(facts(&list).newer.is_none());
+  list.releases[0].files[0].name = format!("6529-Desktop_{NEXT}_linux-x86_64.AppImage");
+  let x = facts(&list);
+  assert!(matches!(x.checked, Some(Ok(()))));
+  assert_eq!(x.newer, Some((NEXT.into(), false)));
+  assert_eq!(x.notes, Some(format!("What changed in {NEXT}.")));
+  assert!(x.cannot_install.is_some());
+  list.min_supported = Some("99.0.0".into());
+  assert!(facts(&list).newer.is_none());
+}
+
+#[test]
 fn the_page_facts_come_from_the_held_list() {
   let dir = temp("facts");
   let apply = ok_apply();

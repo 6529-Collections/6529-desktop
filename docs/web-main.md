@@ -20,7 +20,8 @@ features, including [browser wallet requests](wallet-forwarding.md).
 
 ## Prepare logs for support
 
-Desktop limits each server or host log to 8 MiB. If startup fails, open
+Desktop limits each server or host log to 8 MiB. If the startup page reports
+a port conflict, follow its port recovery steps. For other startup errors, open
 **Prepare a log excerpt to share** and paste the relevant lines. Choose
 **Remove common personal details**. Review the result and remove any
 remaining account details or local paths. The editor works locally and leaves your

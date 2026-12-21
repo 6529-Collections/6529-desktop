@@ -44,7 +44,8 @@ function loadBridge(answer) {
       },
     },
   };
-  const console = { error() {}, warn() {}, log() {} };
+  const errors = [];
+  const console = { error: (...args) => errors.push(args), warn() {}, log() {} };
   const body = FILES.map(
     (file) => `try {\n${read(file)}\n} catch (e) { console.error("bridge-js/${file} failed", e); }`,
   ).join("\n");
@@ -58,7 +59,7 @@ function loadBridge(answer) {
   const hostEmit = (event, payload) => {
     for (const id of listeners.get(event) || []) handlers.get(id)({ event, payload });
   };
-  return { window, invoked, hostEmit };
+  return { window, invoked, hostEmit, errors };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -74,6 +75,14 @@ test("request passes the input through and returns the host's answer", async () 
   const { window, invoked } = loadBridge(() => Promise.resolve({ ok: true, value: signature }));
   assert.deepEqual(await window.desktopWallet.request(request), { ok: true, value: signature });
   assert.deepEqual(invoked, [{ cmd: "wallet_request", args: { request } }]);
+});
+
+test("handled host rejections report the wallet method without private details", async () => {
+  const { window, errors } = loadBridge(async () => { throw new Error("private details"); });
+  for (const method of ["capabilities", "status", "cancel", "reopen"]) {
+    await assert.rejects(window.desktopWallet[method](), /private details/);
+    assert.deepEqual(errors.pop(), ["[6529 Desktop] window.desktopWallet." + method + " failed"]);
+  }
 });
 
 test("request never rejects", async () => {
@@ -182,21 +191,22 @@ test("a delivered transaction stays available without another late notice", asyn
   assert.deepEqual((await window.desktopWallet.status()).lastTransaction, event);
 });
 
-test("a page that reloads during verification reads the result when the host finishes", async () => {
-  const event = {ok: false, transactionHash: "0x" + "ab".repeat(32), chainId: 1};
-  let state = {pending: true, verifying: true};
-  const { window, hostEmit, invoked } = loadBridge(async () => state);
-  const received = [];
-  window.desktopWallet.onLateTransaction((value) => received.push(value));
-  window.desktopWallet.onStatusChange(() => {});
-  await tick();
-  assert.deepEqual(received, []);
-  state = {pending: false, lastTransaction: event};
-  hostEmit("desktop-wallet-request", {pending: false});
-  await tick();
-  assert.deepEqual(received, [event]);
-  assert.deepEqual(invoked.map((call) => call.cmd), ["wallet_request_status", "wallet_request_status"]);
-});
+for (const pending of [{pending: true, verifying: true}, {pending: true, method: "personal_sign"}]) {
+  test("reload recovers the result after " + (pending.method || "verification"), async () => {
+    const event = {ok: false, transactionHash: "0x" + "ab".repeat(32), chainId: 1};
+    let state = pending;
+    const { window, hostEmit, invoked } = loadBridge(async () => state);
+    const received = [];
+    window.desktopWallet.onLateTransaction((value) => received.push(value));
+    await tick();
+    assert.deepEqual(received, []);
+    state = {pending: false, lastTransaction: event};
+    hostEmit("desktop-wallet-request", {pending: false});
+    await tick();
+    assert.deepEqual(received, [event]);
+    assert.deepEqual(invoked.map((call) => call.cmd), ["wallet_request_status", "wallet_request_status"]);
+  });
+}
 
 test("onLateTransaction relays the host's late-transaction event", async () => {
   const { window, hostEmit } = loadBridge(() => Promise.resolve(null));

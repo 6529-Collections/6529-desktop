@@ -46,6 +46,38 @@ test("a build record cannot follow a new website commit or dirty checkout", (t) 
   assert.throws(() => source.revision(root), /clean checkout/);
 });
 
+test("assembly can use the recorded commit but still checks the checkout", (t) => {
+  const root = sandbox(t);
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], {stdio:"pipe"});
+  git("init", "-q");
+  fs.mkdirSync(path.join(root, ".next"));
+  fs.writeFileSync(path.join(root, ".gitignore"), ".next/\n");
+  fs.writeFileSync(path.join(root, ".next/BUILD_ID"), "build-1");
+  for (const [group, names] of Object.entries({
+    network: ["network", "network-vectors"],
+    "safe-tx": ["safetx", "safetx-vectors"],
+    transactions: ["tx-rules", "transactions"],
+  })) {
+    const dir = path.join(root, "__tests__/fixtures/desktop-wallet-" + group);
+    fs.mkdirSync(dir, {recursive: true});
+    for (const name of names) {
+      const file = "website-" + name + ".json";
+      const fixture = JSON.parse(fs.readFileSync(new URL("../src-tauri/src/bridge/wallet/testdata/" + file, import.meta.url)));
+      const data = name === "transactions" ? fixture.vectors : name === "tx-rules" ? {canonical:fixture} : fixture;
+      fs.writeFileSync(path.join(dir, file), JSON.stringify(data));
+    }
+  }
+  git("add", ".");
+  const commit = () => git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-q", "--allow-empty", "-m", "fixture");
+  commit();
+  const initial = source.revision(root);
+  source.record(root, initial);
+  assert.equal(source.verify(root, null).website_commit, initial);
+  assert.throws(() => source.verify(root, "0".repeat(40)), /differs/);
+  commit();
+  assert.throws(() => source.verify(root, null), /differs/);
+});
+
 test("the release rejects missing wallet fixtures and another website checkout", (t) => {
   const root = sandbox(t);
   fs.writeFileSync(path.join(root, "BUILD.json"), "{}");

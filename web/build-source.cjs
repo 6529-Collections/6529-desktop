@@ -53,7 +53,7 @@ function record(root, commit) {
 
 function verify(root, commit) {
   const data = JSON.parse(read(root, sourceFile));
-  if (revision(root) !== commit || data.website_commit !== commit ||
+  if (revision(root) !== data.website_commit || (commit !== null && data.website_commit !== commit) ||
       data.next_build_id !== read(root, ".next/BUILD_ID") || !data.next_build_id ||
       !isDeepStrictEqual(data.fixtures, checkFixtures(root))) {
     throw new Error("Website checkout differs from the recorded build. Rebuild the website.");

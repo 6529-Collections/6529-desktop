@@ -76,22 +76,21 @@ fn lists_linux_appimage(release: &Release) -> bool {
 }
 
 pub fn assess(feed: &Feed, current: &str, channel: &str, now: u64) -> Result<Verdict, Error> {
-  // Shared test vectors describe Windows installers.
-  assess_with(
-    feed,
-    current,
-    channel,
-    now,
-    cfg!(all(target_os = "linux", not(test))),
-  )
+  // The cross-platform feed fixtures contain Windows installers.
+  let platform = if cfg!(test) {
+    Some(Platform::WindowsX64)
+  } else {
+    Platform::current()
+  };
+  assess_with(feed, current, channel, now, platform)
 }
 
-fn assess_with(
+pub(super) fn assess_with(
   feed: &Feed,
   current: &str,
   channel: &str,
   now: u64,
-  linux_only: bool,
+  platform: Option<Platform>,
 ) -> Result<Verdict, Error> {
   let running = Version::parse(current).map_err(Error::Invalid)?;
   if feed.published_unix().saturating_add(STALE_AFTER_SECS) < now {
@@ -99,17 +98,18 @@ fn assess_with(
   }
   match candidate(feed, current, channel, now) {
     Ok((_, r)) => {
-      let available = if linux_only {
-        lists_linux_appimage(r)
-      } else {
-        let platform = if cfg!(test) {
-          Some(Platform::WindowsX64)
-        } else {
-          Platform::current()
-        };
-        platform.and_then(|p| p.pick(r)).is_some()
-      };
-      if available {
+      if let Some(platform) = platform {
+        if platform.pick(r).is_none() {
+          return Err(Error::Invalid(format!(
+            "the list names no installer of {} for this computer",
+            r.version
+          )));
+        }
+      }
+      if platform.is_some()
+        || (cfg!(any(test, all(target_os = "linux", target_arch = "x86_64")))
+          && lists_linux_appimage(r))
+      {
         return Ok(Verdict::Available {
           release: Box::new(r.clone()),
           download_page: feed.download_page().to_string(),
@@ -187,7 +187,7 @@ mod tests {
   }
 
   fn offered(feed: &Feed, current: &str, channel: &str) -> Option<String> {
-    match assess_with(feed, current, channel, NOW, true).unwrap() {
+    match assess_with(feed, current, channel, NOW, None).unwrap() {
       Verdict::Available { release, .. } => Some(release.version.clone()),
       Verdict::Current { .. } => None,
     }
@@ -215,14 +215,28 @@ mod tests {
       ("0.1.0", "0.2.0", "0.3.0-rc.1")
     };
     // The other platforms hear of 0.2.0; Linux hears of nothing.
-    match assess_with(&feed, first, "stable", NOW, false).unwrap() {
+    match assess_with(&feed, first, "stable", NOW, Some(Platform::WindowsX64)).unwrap() {
       Verdict::Available { release, .. } => assert_eq!(release.version, stable),
       other => panic!("{other:?}"),
+    }
+    let mut incomplete = feed.clone();
+    incomplete
+      .releases
+      .iter_mut()
+      .find(|r| r.version == stable)
+      .unwrap()
+      .files
+      .clear();
+    for platform in [Platform::WindowsX64, Platform::MacX64, Platform::MacArm64] {
+      assert!(matches!(
+        assess_with(&incomplete, first, "stable", NOW, Some(platform)),
+        Err(Error::Invalid(_))
+      ));
     }
     assert_eq!(offered(&feed, first, "stable"), None);
     // The current build must be listed. A missing file cannot select an older release.
     with_linux(&mut feed, first);
-    assert!(assess_with(&feed, "0.0.9", "stable", NOW, true).is_err());
+    assert!(assess_with(&feed, "0.0.9", "stable", NOW, None).is_err());
     assert_eq!(offered(&feed, first, "stable"), None);
     // With 0.2.0's AppImage listed, Linux hears of 0.2.0.
     with_linux(&mut feed, stable);
@@ -232,7 +246,7 @@ mod tests {
     with_linux(&mut feed, test);
     assert_eq!(offered(&feed, stable, "test"), Some(test.into()));
     feed.min_supported = Some("1.0.0".into());
-    assert!(assess_with(&feed, stable, "test", NOW, true).is_err());
+    assert!(assess_with(&feed, stable, "test", NOW, None).is_err());
     feed.min_supported = None;
     with_linux(&mut feed, test);
     assert_eq!(offered(&feed, stable, "test"), None);

@@ -10,17 +10,23 @@
 const walletStatusChannel = hostChannel("desktop-wallet-request");
 const walletLateChannel = hostChannel("desktop-wallet-late-transaction");
 
+// A frozen bridge cannot be instrumented by the page. Report only the
+// method name, even when the caller handles a rejected host promise.
+const walletResult = function (method, promise) {
+  return promise.catch(function (error) {
+    console.error("[6529 Desktop] window.desktopWallet." + method + " failed");
+    throw error;
+  });
+};
 const walletStatus = function (hash) {
-  return invoke("wallet_request_status", hash ? { acknowledged: hash } : {});
+  return walletResult("status", invoke("wallet_request_status", hash ? { acknowledged: hash } : {}));
 };
 const acknowledgeTransaction = function (hash) {
   if (!hash) return;
   // The caller must get the response before we mark it delivered. A page
   // that goes away before this turn can recover it on the next load.
   setTimeout(function () {
-    walletStatus(hash).catch(function () {
-      console.error("[6529 Desktop] window.desktopWallet could not acknowledge the wallet result");
-    });
+    walletStatus(hash).catch(function () {});
   }, 0);
 };
 
@@ -31,11 +37,11 @@ let recoverWhenIdle = false;
 var recoverWalletResult = function () {
   const generation = ++resultGeneration;
   if (!walletLateChannel.count()) return;
-  walletLateChannel.ready().then(function () {
+  Promise.all([walletLateChannel.ready(), walletStatusChannel.ready()]).then(function () {
     return desktopWallet.status();
   }).then(function (state) {
     if (generation !== resultGeneration || !state) return;
-    recoverWhenIdle = !!(state.pending && state.verifying);
+    recoverWhenIdle = !!state.pending;
     if (state.pending) return;
     const event = state.lastTransaction;
     if (!event) {
@@ -47,9 +53,14 @@ var recoverWalletResult = function () {
       lastReported = hash;
       walletLateChannel.emit(event);
     }
-  }).catch(function () {
-    console.error("[6529 Desktop] window.desktopWallet.status failed");
-  });
+  }).catch(function () {}); // The channel or walletResult logged the failure.
+};
+
+const recoverOnIdle = function (_event, payload) {
+  if (!payload.pending && recoverWhenIdle) {
+    recoverWhenIdle = false;
+    recoverWalletResult();
+  }
 };
 
 const walletListen = function (channel, callback) {
@@ -62,10 +73,6 @@ const walletListen = function (channel, callback) {
     }
     callback(payload);
     if (channel === walletLateChannel) acknowledgeTransaction(lastReported);
-    if (channel === walletStatusChannel && !payload.pending && recoverWhenIdle) {
-      recoverWhenIdle = false;
-      recoverWalletResult();
-    }
   };
   channel.on(listener);
   return function () {
@@ -106,13 +113,13 @@ const desktopWallet = {
   },
   /** Cancels the request in flight (it resolves with code "cancelled"). */
   cancel: function () {
-    return invoke("wallet_request_cancel").then(function () {
+    return walletResult("cancel", invoke("wallet_request_cancel")).then(function () {
       return undefined;
     });
   },
   /** Opens the request's browser page again (the user closed the tab). */
   reopen: function () {
-    return invoke("wallet_request_reopen").then(function () {
+    return walletResult("reopen", invoke("wallet_request_reopen")).then(function () {
       return undefined;
     });
   },
@@ -128,7 +135,7 @@ const desktopWallet = {
    * (forward trades only when it equals yours).
    */
   capabilities: function () {
-    return invoke("wallet_capabilities");
+    return walletResult("capabilities", invoke("wallet_capabilities"));
   },
   /**
    * `{ pending: false }` or `{ pending: true, code, method, expiresAt }`,
@@ -154,9 +161,14 @@ const desktopWallet = {
    * the listener.
    */
   onLateTransaction: function (callback) {
+    if (typeof callback !== "function") return function () {};
     const off = walletListen(walletLateChannel, callback);
+    walletStatusChannel.on(recoverOnIdle);
     recoverWalletResult();
-    return off;
+    return function () {
+      off();
+      if (!walletLateChannel.count()) walletStatusChannel.off(recoverOnIdle);
+    };
   },
 };
 
