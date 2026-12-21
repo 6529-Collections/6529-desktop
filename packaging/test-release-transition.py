@@ -125,6 +125,19 @@ def main(folder):
              refusal="releases.json.sig does not match")
     producer("check-transition", upgrade / "releases.bundle.json", mismatch, "--test-key",
              refusal="does not verify")
+    # Publication compares the signed candidate with the served list, even
+    # when the publisher prepared it from a different local copy.
+    changed = folder / "changed-appimage"
+    shutil.copytree(upgrade, changed)
+    producer("resign", changed, "--test-key")
+    path = changed / "releases.json.next"
+    candidate = json.loads(path.read_bytes())
+    image = next(f for f in candidate["releases"][0]["files"] if f["name"].endswith(".AppImage"))
+    image["size"] += 1
+    path.write_bytes((json.dumps(candidate, separators=(",", ":")) + "\n").encode())
+    finish(changed, dual=True)
+    producer("check-transition", changed / "releases.bundle.json", upgrade, "--test-key",
+             refusal="Keep the original AppImage record")
     producer("ledger-add", folder, upgrade)
     producer("ledger-check", folder, upgrade)
     producer("ledger-check", folder, both, refusal="older than published")

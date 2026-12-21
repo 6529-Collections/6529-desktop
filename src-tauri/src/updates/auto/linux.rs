@@ -35,29 +35,50 @@ impl Apply for LinuxSwap {
     self.open().map(|_| ())
   }
 
+  fn installation_id(&self) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    Some(format!(
+      "{:x}",
+      Sha256::digest(self.path().ok()?.as_os_str().as_encoded_bytes())
+    ))
+  }
+
   fn verify_source(&self, plan: &Plan) -> Result<(), String> {
     let current = plan
       .from_file
       .as_ref()
-      .ok_or("The release list has no entry for this AppImage")?;
+      .ok_or("The release list has no entry for this AppImage. Download the update manually")?;
+    self.verify_running(&Ready::of(&plan.from, current))
+  }
+
+  fn verify_running(&self, current: &Ready) -> Result<(), String> {
     let installed = AppImage::inspect(self.path()?).map_err(|e| e.to_string())?;
-    if !record(current)
+    if !current
+      .artifact()
       .matches(installed)
       .map_err(|e| e.to_string())?
     {
-      return Err("The running AppImage differs from the signed release list".into());
+      return Err(
+        "This AppImage differs from the signed release list. Download the update manually".into(),
+      );
     }
     Ok(())
   }
 
-  fn install(&self, installer: &Path, plan: &Plan, _relaunch: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    installer: &Path,
+    plan: &Plan,
+    _relaunch: bool,
+    permitted: &mut dyn FnMut() -> bool,
+  ) -> Result<(), String> {
     let current = plan
       .from_file
       .as_ref()
       .ok_or("The release list has no entry for this AppImage")?;
     self
       .open()?
-      .install(installer, record(current), record(&plan.file))
+      .install_if(installer, record(current), record(&plan.file), permitted)
       .map_err(|e| e.to_string())
   }
 
@@ -71,27 +92,16 @@ impl Apply for LinuxSwap {
 
   fn go_back(&self, _: Option<&Path>, _: &str, files: Option<Pair<'_>>) -> Result<(), String> {
     let (current, previous) = files.ok_or("The signed release list must name both AppImages")?;
-    let app = self.open()?;
-    app.restore(current, previous).map_err(|e| e.to_string())?;
-    // A cleanup error must not turn a completed rollback into a failed restart.
-    let _ = app.confirm(previous, current);
-    Ok(())
+    self
+      .open()?
+      .restore(current, previous)
+      .map_err(|e| e.to_string())
   }
 
-  fn confirmed(&self, sha256: &str, previous: &Ready) -> Result<(), String> {
-    let app = self.open()?;
-    let size = AppImage::inspect(self.path()?)
-      .and_then(|f| f.metadata())
-      .map_err(|e| e.to_string())?
-      .len();
-    app
-      .confirm(
-        Artifact { size, sha256 },
-        Artifact {
-          size: previous.size,
-          sha256: &previous.sha256,
-        },
-      )
+  fn confirmed(&self, (current, previous): Pair<'_>) -> Result<(), String> {
+    self
+      .open()?
+      .confirm(current, previous)
       .map_err(|e| e.to_string())
   }
 }

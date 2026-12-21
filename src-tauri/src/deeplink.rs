@@ -322,6 +322,18 @@ fn with_query_and_fragment(path: &str, url: &Url) -> String {
   out
 }
 
+/// A link can open a wallet connection. Deliver it only on the original launch.
+#[cfg(all(target_os = "linux", feature = "auto-install"))]
+pub(crate) fn restart_environment(mut env: tauri::Env) -> tauri::Env {
+  env.args_os.retain(|arg| {
+    !arg
+      .to_str()
+      .and_then(|s| s.split_once(':'))
+      .is_some_and(|(scheme, _)| KNOWN_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)))
+  });
+  env
+}
+
 /// The link in a command line (`args[0]` is the executable): the first later
 /// argument that starts with `<scheme>:` (any case). Used for cold start and
 /// for the arguments a second instance forwards.
@@ -1398,6 +1410,23 @@ mod tests {
       parse("localcore6529://navigate/a", PRODUCTION_SCHEME),
       Err(Rejection::WrongScheme)
     );
+  }
+
+  #[cfg(all(target_os = "linux", feature = "auto-install"))]
+  #[test]
+  fn restart_does_not_redeliver_links() {
+    let mut env = tauri::Env::default();
+    env.args_os = [
+      "desktop-6529",
+      "core6529://navigate/x",
+      "--flag",
+      "LOCALCORE6529://connector?data=%7B%7D",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    let env = restart_environment(env);
+    assert_eq!(env.args_os, ["desktop-6529", "--flag"]);
   }
 
   #[test]

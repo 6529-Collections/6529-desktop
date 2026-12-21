@@ -408,7 +408,7 @@ mkdir -p "$work/prod-floor"
 expect_refusal "a production list below the rehearsal sequence" "is not above the rehearsal sequence" \
   env FEED_DIR="$work/prod-floor" REHEARSAL_FEED_DIR="$work/reh-high" "$tool" add "$work/r010" 0.1.0 --notes-file "$work/notes.txt" --dry-run
 # A list must keep the going-back installer of a release it keeps.
-"$py_bin" -I - "$(w "$PYF")" <<'PY' && ok "a list that drops a kept release's installer is refused"
+"$py_bin" -I - "$(w "$PYF")" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("rf", sys.argv[1]); rf = importlib.util.module_from_spec(spec); spec.loader.exec_module(rf)
 rf.QUIET = True
@@ -428,7 +428,21 @@ except SystemExit:
 else:
     raise SystemExit("accepted a dropped release")
 rf.keep_go_back(prev, {"releases": [{"version": "0.3.0", "files": []}]}, withdrawn=("0.2.0",))
+image = f("6529-Desktop_0.2.0_linux-x86_64.AppImage")
+prev["releases"][0]["files"].append(image)
+keep = prev["releases"][0]["files"][:-1]
+new["releases"][1]["files"] = [image, *keep]
+rf.keep_go_back(prev, new)
+for change in ([], [dict(image, name="renamed.AppImage")], [dict(image, size=2)], [dict(image, sha256="b" * 64)]):
+    new["releases"][1]["files"] = keep + change
+    try:
+        rf.keep_go_back(prev, new)
+    except SystemExit:
+        continue
+    raise SystemExit(f"accepted a missing or changed AppImage record: {change}")
+rf.keep_go_back(prev, {"releases": [{"version": "0.3.0", "files": []}]}, withdrawn=("0.2.0",))
 PY
+ok "a retained release keeps its installers and the original AppImage size and SHA-256"
 
 # The shared freshness and publishing rules (2026-11-17).
 "$py_bin" -I - "$(w "$PYF")" <<'PY' && ok "sequence at most a day after published; the live rc.2 list passes"

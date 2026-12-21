@@ -51,7 +51,9 @@ download page for the current release.
 Open the AppImage from a folder you own. The file and folder must allow
 only you to make changes. Desktop checks the size and SHA-256 of both
 the installed file and the download against the signed list. You can
-rename your AppImage and keep the same launcher.
+choose the filename before the update. Keep the same path until Desktop
+finishes checking the new version. A launcher that points to this file
+continues to work.
 
 Desktop exchanges the two files in one operation and checks both again.
 Keep the hidden `.6529-update-...` folder beside the AppImage until the new
@@ -59,6 +61,12 @@ version opens the main page and passes the startup check. Desktop can
 restore the previous file after repeated failed starts if the verified
 list still permits it. If the program cannot start at all or the drive
 cannot exchange files, use the [download page](https://6529.io/desktop).
+
+If a newer update replaces an unconfirmed release, the hidden folder can
+also contain up to three older files named `retained-1` to `retained-3`.
+Keep these files until a working version opens. If the folder reaches that
+limit, install the latest supported version from the download page.
+Do not open a saved file based on its name alone.
 
 Builds that only show a download link need one manual update to get this
 capability.

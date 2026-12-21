@@ -33,6 +33,10 @@ use std::time::Duration;
 const MAGIC: &[u8; 8] = b"6529RLS1";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// An installer holds this lock from its last policy check through the
+/// exchange. Fetching and checking a new list can proceed in parallel.
+pub(crate) static INSTALL_POLICY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Reads at most `max` bytes; more is an error, never a truncated list.
 pub fn read_limited<R: Read>(reader: R, max: usize, what: &'static str) -> Result<Vec<u8>, Error> {
   let mut out = Vec::new();
@@ -294,6 +298,7 @@ pub fn store(data_dir: &Path, held: &Held) -> Result<(), Error> {
       .map_err(fail)?;
     f.sync_all().map_err(fail)?;
   }
+  let _guard = INSTALL_POLICY.lock().unwrap_or_else(|p| p.into_inner());
   std::fs::rename(&tmp, &path).map_err(fail)
 }
 

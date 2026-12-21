@@ -39,7 +39,13 @@ pub trait Apply: Send + Sync {
   fn verify_source(&self, _plan: &super::policy::Plan) -> Result<(), String> {
     Ok(())
   }
-  fn confirmed(&self, _sha256: &str, _previous: &super::machine::Ready) -> Result<(), String> {
+  fn verify_running(&self, _running: &super::machine::Ready) -> Result<(), String> {
+    Ok(())
+  }
+  fn installation_id(&self) -> Option<String> {
+    None
+  }
+  fn confirmed(&self, _files: Pair<'_>) -> Result<(), String> {
     Ok(())
   }
   /// Installs `installer` (checked) as release `version`; `relaunch`
@@ -50,6 +56,7 @@ pub trait Apply: Send + Sync {
     installer: &Path,
     plan: &super::policy::Plan,
     relaunch: bool,
+    permitted: &mut dyn FnMut() -> bool,
   ) -> Result<(), String>;
   /// Puts release `version` back: on Windows from its checked installer
   /// `installer`; on macOS from the app kept by the last install.
@@ -120,7 +127,11 @@ impl Apply for Nsis {
     installer: &Path,
     _plan: &super::policy::Plan,
     relaunch: bool,
+    permitted: &mut dyn FnMut() -> bool,
   ) -> Result<(), String> {
+    if !permitted() {
+      return Err("Desktop paused the update".into());
+    }
     Self::spawn(installer, relaunch)
   }
 
@@ -319,7 +330,13 @@ impl Apply for MacSwap {
     Ok(())
   }
 
-  fn install(&self, dmg: &Path, plan: &super::policy::Plan, _relaunch: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    dmg: &Path,
+    plan: &super::policy::Plan,
+    _relaunch: bool,
+    permitted: &mut dyn FnMut() -> bool,
+  ) -> Result<(), String> {
     let version = plan.version.as_str();
     use super::osverify::macos::check_app;
     self.can_install()?;
@@ -363,6 +380,10 @@ impl Apply for MacSwap {
     // A crash after the swap leaves the old app at its permanent name.
     let old = Self::version_of(&app).ok_or("Could not read the installed version")?;
     check_app(&app, &old)?;
+    if !permitted() {
+      let _ = std::fs::remove_dir_all(&new);
+      return Err("Desktop paused the update".into());
+    }
     let prev = self.previous(&app);
     if prev.try_exists().map_err(|e| e.to_string())? {
       std::fs::remove_dir_all(&prev).map_err(|e| e.to_string())?;
@@ -465,7 +486,13 @@ impl Apply for Unsupported {
   fn can_install(&self) -> Result<(), String> {
     Err("this system has no automatic updates".into())
   }
-  fn install(&self, _: &Path, _: &super::policy::Plan, _: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    _: &Path,
+    _: &super::policy::Plan,
+    _: bool,
+    _: &mut dyn FnMut() -> bool,
+  ) -> Result<(), String> {
     self.can_install()
   }
   fn go_back(&self, _: Option<&Path>, _: &str, _files: Option<Pair<'_>>) -> Result<(), String> {

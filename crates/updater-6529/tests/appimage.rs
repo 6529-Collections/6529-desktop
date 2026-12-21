@@ -221,3 +221,168 @@ fn manual_download_remains_available_for_non_private_or_read_only_folders() {
     fs::set_permissions(&c.dir, Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fs::read(&c.app).unwrap(), OLD);
 }
+
+#[test]
+fn resumed_downloads_are_private_without_changing_linked_files() {
+    use updater_6529::appimage::open_partial;
+    let c = Case::new();
+    let partial = c.dir.join("partial");
+    drop(open_partial(&partial).unwrap());
+    assert_eq!(
+        fs::metadata(&partial).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::write(&partial, NEW).unwrap();
+    fs::set_permissions(&partial, Permissions::from_mode(0o664)).unwrap();
+    drop(open_partial(&partial).unwrap());
+    assert_eq!(
+        fs::metadata(&partial).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(fs::read(&partial).unwrap(), NEW);
+    fs::remove_file(&partial).unwrap();
+    fs::hard_link(&c.app, &partial).unwrap();
+    assert!(open_partial(&partial).is_err());
+    fs::remove_file(&partial).unwrap();
+    symlink(&c.app, &partial).unwrap();
+    assert!(open_partial(&partial).is_err());
+    assert_eq!(
+        fs::metadata(&c.app).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}
+
+#[test]
+fn an_urgent_successor_preserves_older_files_even_when_permission_changes() {
+    let c = Case::new();
+    c.install().unwrap();
+    let app = AppImage::open(&c.app).unwrap();
+    let next = [NEW, b"-next"].concat();
+    fs::write(&c.download, &next).unwrap();
+    let (size, hash) = measure(next.as_slice()).unwrap();
+    let third = Artifact {
+        size,
+        sha256: &hash,
+    };
+    let saved = c.slot().join("retained-1");
+    assert!(app
+        .install_if(&c.download, c.new_image(), c.old(), || false)
+        .is_err());
+    assert!(app
+        .install_if(&c.download, c.new_image(), third, || false)
+        .is_err());
+    assert!(app.can_restore(c.new_image(), c.old()));
+    assert!(!saved.exists());
+    assert!(!c.slot().join("incoming").exists());
+    app.install(&c.download, c.new_image(), third).unwrap();
+    assert!(app.can_restore(third, c.new_image()));
+    assert_eq!(fs::read(&saved).unwrap(), OLD);
+    assert!(app.confirm(third, c.old()).is_err());
+    app.confirm(third, c.new_image()).unwrap();
+    assert_eq!(fs::read(&saved).unwrap(), OLD);
+    assert_eq!(fs::read(&c.app).unwrap(), next);
+}
+
+#[test]
+fn a_full_recovery_folder_never_overwrites_an_older_file() {
+    let c = Case::new();
+    c.install().unwrap();
+    let app = AppImage::open(&c.app).unwrap();
+    let next = [NEW, b"3"].concat();
+    fs::write(&c.download, &next).unwrap();
+    let (size, hash) = measure(next.as_slice()).unwrap();
+    for n in 1..=3 {
+        fs::write(c.slot().join(format!("retained-{n}")), [n]).unwrap();
+    }
+    assert!(app
+        .install(
+            &c.download,
+            c.new_image(),
+            Artifact {
+                size,
+                sha256: &hash
+            }
+        )
+        .is_err());
+    assert!(app.can_restore(c.new_image(), c.old()));
+    assert!(!c.slot().join("incoming").exists());
+    for n in 1..=3 {
+        assert_eq!(
+            fs::read(c.slot().join(format!("retained-{n}"))).unwrap(),
+            [n]
+        );
+    }
+}
+
+#[test]
+fn process_death_releases_the_lock_and_each_phase_can_resume() {
+    use std::process::Command;
+    use std::time::Duration;
+    const PHASE: &str = "UPDATER_TEST_PHASE";
+    if let Ok(phase) = std::env::var(PHASE) {
+        let dir = std::env::current_dir().unwrap();
+        let app = AppImage::open(&dir.join("My renamed AppImage")).unwrap();
+        let old = Artifact {
+            size: OLD.len() as u64,
+            sha256: &measure(OLD).unwrap().1,
+        };
+        let new = Artifact {
+            size: NEW.len() as u64,
+            sha256: &measure(NEW).unwrap().1,
+        };
+        let pause = || -> bool {
+            fs::write(&phase, b"locked").unwrap();
+            std::thread::sleep(Duration::from_secs(20));
+            panic!("parent did not terminate the child");
+        };
+        match phase.as_str() {
+            "staged" => app.install_if(&dir.join("next"), old, new, pause).unwrap(),
+            "installed" => app.install(&dir.join("next"), old, new).unwrap(),
+            "restored" => app.restore(new, old).unwrap(),
+            "confirmed" => app.confirm(old, new).unwrap(),
+            _ => unreachable!(),
+        }
+        pause();
+        return;
+    }
+    let c = Case::new();
+    for phase in ["staged", "installed", "restored", "confirmed"] {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "process_death_releases_the_lock_and_each_phase_can_resume",
+            ])
+            .env(PHASE, phase)
+            .current_dir(&c.dir)
+            .spawn()
+            .unwrap();
+        let ready = c.dir.join(phase);
+        for _ in 0..500 {
+            if ready.is_file() || child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let conflict = AppImage::open(&c.app).is_err();
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(ready.is_file() && conflict, "{phase}");
+        let app = AppImage::open(&c.app).unwrap();
+        match phase {
+            "staged" => assert!(app.can_restore(c.old(), c.new_image())),
+            "installed" => assert!(app.can_restore(c.new_image(), c.old())),
+            "restored" => app.restore(c.new_image(), c.old()).unwrap(),
+            "confirmed" => {
+                app.confirm(c.old(), c.new_image()).unwrap();
+                assert!(!app.occupied().unwrap());
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            fs::read(&c.app).unwrap(),
+            if phase == "installed" { NEW } else { OLD }
+        );
+    }
+    c.install().unwrap();
+    assert_eq!(fs::read(&c.app).unwrap(), NEW);
+}

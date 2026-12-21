@@ -97,6 +97,10 @@ pub fn run() {
     .plugin(deeplink::single_instance_plugin(
       &context.config().identifier,
     ));
+  // Tauri reuses its managed arguments on restart. The first launch reads
+  // its links directly from the OS in deeplink::setup.
+  #[cfg(all(target_os = "linux", feature = "auto-install"))]
+  let builder = builder.manage(deeplink::restart_environment(tauri::Env::default()));
   // wallet-forwarding (review F6): on macOS the deep-link plugin re-emits
   // every opened URL as the app-wide event `deep-link://new-url`, which any
   // page listener receives (wallet return links included). There the host

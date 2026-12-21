@@ -215,10 +215,18 @@ write_bundle_config() {
   } > "$out"
 }
 
+check_updater_source() {
+  local py
+  py="$(find_python)"
+  [ -n "$py" ] || die "no Python 3 on PATH to check the shared updater"
+  (cd "$repo_root" && "$py" -IB crates/updater-6529/verify.py) || die "the shared updater source check failed"
+}
+
 check_release_source() {
   local status
   status="$(git -C "$repo_root" status --porcelain --untracked-files=normal)" || die "cannot read the Desktop checkout"
   [ -z "$status" ] || die "production requires a clean Desktop checkout"
+  check_updater_source
   node "$(native_path "$repo_root/web/build-source.cjs")" "$2" "$(native_path "$1")" || die "website provenance check failed"
 }
 

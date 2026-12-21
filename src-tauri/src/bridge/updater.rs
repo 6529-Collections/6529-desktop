@@ -72,6 +72,9 @@ fn check_list(
     }
   });
   if emit {
+    #[cfg(feature = "auto-install")]
+    let n = auto::with_updater(app, |u| u.notice(&answer)).unwrap_or_else(|| notice(&answer));
+    #[cfg(not(feature = "auto-install"))]
     let n = notice(&answer);
     if let Err(e) = app.emit(n.event, n.payload) {
       eprintln!("[updater] could not send the answer: {e}");
@@ -279,7 +282,7 @@ mod auto {
   use crate::updates::{feed_url, pq, Trust};
   use serde_json::{json, Value};
   use std::sync::atomic::{AtomicBool, Ordering};
-  use std::sync::Mutex;
+  use std::sync::{Arc, Mutex};
   use std::time::{Duration, Instant};
   use tauri::{AppHandle, Emitter, Manager};
 
@@ -301,8 +304,85 @@ mod auto {
     downloading: Mutex<Option<(u64, u64)>>,
     last: Mutex<LastCheck>,
     last_user: Mutex<Option<Instant>>,
-    /// The page's work in flight (`setBusy`): "Restart to update" waits.
-    work: Mutex<Option<String>>,
+    work: Arc<Mutex<Work>>,
+  }
+
+  /// A wallet request can be reading its profile before it appears in
+  /// the forwarder's status. Reserve the whole call, including that read.
+  #[derive(Default)]
+  struct Work {
+    page: Option<String>,
+    wallet: usize,
+    restarting: bool,
+  }
+
+  impl Work {
+    fn can_restart(&self, relaunch: bool) -> Result<(), String> {
+      if self.restarting {
+        return Err("Desktop is already installing an update.".into());
+      }
+      if self.wallet > 0 {
+        return Err("Finish or cancel the wallet request before restarting Desktop.".into());
+      }
+      if relaunch {
+        if let Some(why) = &self.page {
+          return Err(format!("{why}. Finish it, then restart to update."));
+        }
+      }
+      Ok(())
+    }
+
+    fn reserve(&mut self, relaunch: bool) -> Result<(), String> {
+      self.can_restart(relaunch)?;
+      self.restarting = true;
+      Ok(())
+    }
+  }
+
+  struct WalletCall(Arc<Mutex<Work>>);
+
+  impl WalletCall {
+    fn begin(work: &Arc<Mutex<Work>>) -> Option<Self> {
+      let mut state = work.lock().unwrap_or_else(|p| p.into_inner());
+      if state.restarting {
+        return None;
+      }
+      state.wallet += 1;
+      Some(Self(work.clone()))
+    }
+  }
+
+  impl Drop for WalletCall {
+    fn drop(&mut self) {
+      self.0.lock().unwrap_or_else(|p| p.into_inner()).wallet -= 1;
+    }
+  }
+
+  pub(crate) fn wallet_call<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<impl Send + 'static> {
+    WalletCall::begin(&app.try_state::<Rt>()?.work)
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_wallet_reservation() -> (impl Send + 'static, impl Fn() -> bool) {
+    let work = Arc::new(Mutex::new(Work::default()));
+    let call = WalletCall::begin(&work).unwrap();
+    (call, move || work.lock().unwrap().can_restart(true).is_ok())
+  }
+
+  #[test]
+  fn restart_and_wallet_admission_exclude_each_other() {
+    let work = Arc::new(Mutex::new(Work::default()));
+    let call = WalletCall::begin(&work).unwrap();
+    assert!(work.lock().unwrap().reserve(true).is_err());
+    assert!(work.lock().unwrap().reserve(false).is_err());
+    drop(call);
+    work.lock().unwrap().page = Some("Uploading".into());
+    assert!(work.lock().unwrap().reserve(true).is_err());
+    work.lock().unwrap().page = None;
+    work.lock().unwrap().reserve(true).unwrap();
+    assert!(WalletCall::begin(&work).is_none());
+    work.lock().unwrap().restarting = false;
+    assert!(WalletCall::begin(&work).is_some());
   }
 
   fn rt(app: &AppHandle) -> Option<tauri::State<'_, Rt>> {
@@ -376,7 +456,7 @@ mod auto {
   static OS: Os = Os;
 
   /// Runs `f` with this app's updater.
-  fn with_updater<T>(app: &AppHandle, f: impl FnOnce(&Updater<'_>) -> T) -> Option<T> {
+  pub(super) fn with_updater<T>(app: &AppHandle, f: impl FnOnce(&Updater<'_>) -> T) -> Option<T> {
     let dir = app.path().app_data_dir().ok()?;
     let local = app.path().app_local_data_dir().ok()?;
     let apply = applier(app);
@@ -542,7 +622,13 @@ mod auto {
       }
       Some(Outcome::Waiting(t)) => log(app, &format!("download due at {t}")),
       Some(Outcome::Nothing(why)) if user => {
-        let _ = app.emit("update-error", json!({ "message": why, "kind": "refused" }));
+        // The check already reported a locally refused file or a list error.
+        let reported = with_updater(app, |u| {
+          u.notice(answer).event == crate::updates::notice::ERROR
+        });
+        if reported != Some(true) {
+          let _ = app.emit("update-error", json!({ "message": why, "kind": "refused" }));
+        }
       }
       Some(Outcome::Nothing(_)) => {}
       None => {}
@@ -672,7 +758,7 @@ mod auto {
       }
       if u.load().installs_by_itself(now) {
         if let Some(held) = held_list(app) {
-          match u.install(&held.feed, now, false) {
+          match install(app, u, &held, now, false) {
             Ok(v) => {
               pq_said(app, &held);
               log(app, &format!("installing {v} at quit"));
@@ -724,25 +810,53 @@ mod auto {
     Ok(())
   }
 
-  /// `window.updater.installUpdate()` ("Restart to update"). Off the main
-  /// thread. Refused while a wallet signature request is open (R47:
-  /// Desktop's safe gap).
-  #[tauri::command(async)]
-  pub fn updater_install(app: AppHandle) -> Result<(), String> {
-    user_gap(&app)?;
-    if crate::bridge::wallet::signature_pending(&app) {
+  fn install(
+    app: &AppHandle,
+    u: &Updater<'_>,
+    held: &Held,
+    now: u64,
+    relaunch: bool,
+  ) -> Result<String, String> {
+    let r = rt(app).ok_or("Desktop is still starting")?;
+    let work = || r.work.lock().unwrap_or_else(|p| p.into_inner());
+    work().can_restart(relaunch)?;
+    if crate::bridge::wallet::signature_pending(app) {
       return Err(
         "A signature request is open. Finish or cancel it, then restart to update.".into(),
       );
     }
-    if let Some(r) = rt(&app) {
-      if let Some(why) = r.work.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-        return Err(format!("{why}. Finish it, then restart to update."));
-      }
+    let mut reserved = false;
+    let result = u.install_if(
+      &held.feed,
+      now,
+      relaunch,
+      || {
+        let latest = held_list(app)
+          .ok_or("Desktop could not verify the release list. Check for updates again.")?;
+        if latest.json != held.json {
+          return Err("The release list changed. Check for updates again.".into());
+        }
+        Ok((latest.feed, unix_now()))
+      },
+      || {
+        work().reserve(relaunch)?;
+        reserved = true;
+        Ok(())
+      },
+    );
+    if reserved && result.is_err() {
+      work().restarting = false;
     }
+    result
+  }
+
+  /// Keep new wallet requests out until the host quits after installation.
+  #[tauri::command(async)]
+  pub fn updater_install(app: AppHandle) -> Result<(), String> {
+    user_gap(&app)?;
     let held = held_list(&app).ok_or("no release list is held")?;
     let out =
-      with_updater(&app, |u| u.install(&held.feed, unix_now(), true)).ok_or("no data folder")?;
+      with_updater(&app, |u| install(&app, u, &held, unix_now(), true)).ok_or("no data folder")?;
     match out {
       Ok(v) => {
         pq_said(&app, &held);
@@ -774,7 +888,11 @@ mod auto {
   ) -> Result<(), String> {
     let r = rt(&app).ok_or("not ready")?;
     let why = busy.then(|| busy_reason(reason.as_deref()));
-    *r.work.lock().unwrap_or_else(|p| p.into_inner()) = why;
+    let mut work = r.work.lock().unwrap_or_else(|p| p.into_inner());
+    if busy && work.restarting {
+      return Err("Desktop is installing an update. Wait for it to restart.".into());
+    }
+    work.page = why;
     Ok(())
   }
 

@@ -68,6 +68,26 @@ fn header(mut file: File) -> io::Result<File> {
     Ok(file)
 }
 
+/// Create a private partial download or resume a regular file from an older
+/// client. Check the open descriptor before changing its mode or contents.
+/// The caller must still authenticate the complete result before use.
+pub fn open_partial(path: &Path) -> io::Result<File> {
+    let file = File::from(open(
+        path,
+        OFlags::CREATE | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    let m = file.metadata()?;
+    ensure(
+        m.is_file() && m.nlink() == 1 && m.uid() == geteuid().as_raw(),
+        "Expected a single partial download owned by this user",
+    )?;
+    if m.mode() & 0o7777 != 0o600 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 pub fn download(path: &Path) -> io::Result<File> {
     let file = File::from(open(
         path,
@@ -121,6 +141,13 @@ impl Drop for AppImage {
         // description. Unlock explicitly so the next check can run at once.
         let _ = flock(&self.slot, FlockOperation::Unlock);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Saved,
+    Staged,
+    Superseding,
 }
 
 impl AppImage {
@@ -208,18 +235,48 @@ impl AppImage {
         self.slot.sync_all()
     }
 
+    // Never run or silently discard an unrelated saved file. A new release
+    // can supersede an unhealthy one. Leave the older generation available
+    // for manual recovery, with a hard bound on total retained copies.
+    fn retain_previous(&self) -> io::Result<()> {
+        for name in ["retained-1", "retained-2", "retained-3"] {
+            match renameat_with(
+                &self.slot,
+                PREVIOUS,
+                &self.slot,
+                name,
+                RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => return self.slot.sync_all(),
+                Err(Errno::EXIST) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(io::Error::other(
+            "Three older copies remain. Keep a working backup and use the manual download.",
+        ))
+    }
+
     fn exchange(
         &self,
         before: Artifact<'_>,
         after: Artifact<'_>,
         permitted: impl FnOnce() -> bool,
+        source: Source,
     ) -> io::Result<()> {
         ensure(
             before != after,
             "The release list names the same file twice",
         )?;
         self.current(before)?;
-        self.previous(after)?;
+        if source == Source::Superseding {
+            ensure(
+                after.matches(image(&self.slot, "incoming".as_ref())?)?,
+                "The staged AppImage changed",
+            )?;
+        } else {
+            self.previous(after)?;
+        }
         let swap = || {
             renameat_with(
                 &self.dir,
@@ -230,10 +287,16 @@ impl AppImage {
             )
         };
         if !permitted() {
-            // Both names still refer to the checked pre-exchange files. Do
-            // not leave a withdrawn candidate in the only recovery slot.
-            self.confirm(before, after)?;
+            // Only discard a file we staged on this attempt. A reused
+            // candidate may have been the previous recovery copy.
+            if source == Source::Staged {
+                self.confirm(before, after)?;
+            }
             return Err(io::Error::other("The application paused the update"));
+        }
+        if source == Source::Superseding {
+            self.retain_previous()?;
+            self.save_incoming()?;
         }
         swap()?;
         let verify = || {
@@ -250,6 +313,17 @@ impl AppImage {
             return Err(e);
         }
         Ok(())
+    }
+
+    fn save_incoming(&self) -> io::Result<()> {
+        renameat_with(
+            &self.slot,
+            "incoming",
+            &self.slot,
+            PREVIOUS,
+            RenameFlags::NOREPLACE,
+        )?;
+        self.slot.sync_all()
     }
 
     /// Stage on the same filesystem. If a process stopped just before the
@@ -273,10 +347,13 @@ impl AppImage {
         permitted: impl FnOnce() -> bool,
     ) -> io::Result<()> {
         self.current(before)?;
-        match self.previous(after) {
-            Ok(()) => return self.exchange(before, after, permitted),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
+        ensure(
+            before != after,
+            "The release list names the same file twice",
+        )?;
+        let superseded = self.occupied()?;
+        if superseded && after.matches(image(&self.slot, PREVIOUS.as_ref())?)? {
+            return self.exchange(before, after, permitted, Source::Saved);
         }
         let source = download(source)?;
         // This scratch name can be a partial write from an interrupted attempt.
@@ -300,32 +377,36 @@ impl AppImage {
             target.set_permissions(std::fs::Permissions::from_mode(0o700))?;
             target.sync_all()?;
             drop(target);
-            renameat_with(
-                &self.slot,
-                temp,
-                &self.slot,
-                PREVIOUS,
-                RenameFlags::NOREPLACE,
-            )?;
-            Ok(())
+            let source = if superseded {
+                Source::Superseding
+            } else {
+                self.save_incoming()?;
+                Source::Staged
+            };
+            self.exchange(before, after, permitted, source)
         })();
         if let Err(e) = staged {
             let _ = unlinkat(&self.slot, temp, AtFlags::empty());
             return Err(e);
         }
-        self.slot.sync_all()?;
-        self.exchange(before, after, permitted)
+        Ok(())
     }
 
     /// The caller checks current rollback policy first. A failed exchange
     /// leaves both copies on disk.
     pub fn restore(&self, current: Artifact<'_>, previous: Artifact<'_>) -> io::Result<()> {
-        self.exchange(current, previous, || true)
+        if self.can_restore(previous, current) {
+            return self.sync();
+        }
+        self.exchange(current, previous, || true, Source::Saved)
     }
 
     /// Call only when the selected release has passed the product's checks.
     pub fn confirm(&self, current: Artifact<'_>, previous: Artifact<'_>) -> io::Result<()> {
         self.current(current)?;
+        if !self.occupied()? {
+            return self.slot.sync_all();
+        }
         self.previous(previous)?;
         unlinkat(&self.slot, PREVIOUS, AtFlags::empty())?;
         self.slot.sync_all()

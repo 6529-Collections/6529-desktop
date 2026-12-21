@@ -120,6 +120,13 @@ pub struct Ready {
 }
 
 impl Ready {
+  pub fn artifact(&self) -> updater_6529::Artifact<'_> {
+    updater_6529::Artifact {
+      size: self.size,
+      sha256: &self.sha256,
+    }
+  }
+
   pub fn of(version: &str, f: &ReleaseFile) -> Self {
     Ready {
       version: version.to_string(),
@@ -192,6 +199,28 @@ fn yes() -> bool {
   true
 }
 
+/// A file exchange may outlive the process. Keep both identities until
+/// the running copy passes its startup check and the saved file is gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageUpdate {
+  pub installation: String,
+  pub candidate: Ready,
+  pub previous: Ready,
+  pub rollback_attempts: u32,
+  pub restored: bool,
+  pub retire: bool,
+}
+
+impl ImageUpdate {
+  pub fn files(&self) -> (&Ready, &Ready) {
+    if self.restored {
+      (&self.previous, &self.candidate)
+    } else {
+      (&self.candidate, &self.previous)
+    }
+  }
+}
+
 /// Everything kept on disk (`<app data>/update/auto.json`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -222,9 +251,11 @@ pub struct State {
   /// The downloaded, checked installer.
   #[serde(default)]
   pub ready: Option<Ready>,
-  /// Windows: the checked installer of the running release, to go back.
+  /// The Windows installer or Linux AppImage kept for recovery.
   #[serde(default)]
   pub way_back: Option<Ready>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub image: Option<ImageUpdate>,
   #[serde(default)]
   pub phase: Phase,
   #[serde(default)]
@@ -244,6 +275,7 @@ impl Default for State {
       refused: Vec::new(),
       ready: None,
       way_back: None,
+      image: None,
       phase: Phase::Idle,
       result: None,
     }
@@ -493,6 +525,42 @@ impl State {
     way_back_at_hand: bool,
     list_allows: bool,
   ) -> Start {
+    if let (Phase::GoingBack { from, to, .. }, Some(image)) = (&self.phase, &mut self.image) {
+      if super::policy::same(running, from) && image.previous.version == *from {
+        // The restored AppImage must reach the main page as well. Never
+        // exchange it back for the release that failed.
+        image.restored = true;
+        self.ready = None;
+        self.way_back = None;
+        self.phase = Phase::Watching {
+          from: to.clone(),
+          to: from.clone(),
+          sha256: image.previous.sha256.clone(),
+          at: now,
+          back: Back::NotAllowed,
+          launches: 1,
+          ready_at: None,
+        };
+        return Start::Watch;
+      }
+      if super::policy::same(running, to)
+        && image.candidate.version == *to
+        && image.rollback_attempts < MAX_TRIES
+        && !image.restored
+      {
+        // A crash before the exchange leaves the candidate running.
+        // Apply the current list and file checks again before each retry.
+        self.phase = Phase::Watching {
+          from: from.clone(),
+          to: to.clone(),
+          sha256: image.candidate.sha256.clone(),
+          at: now,
+          back: Back::Yes,
+          launches: MAX_LAUNCHES,
+          ready_at: None,
+        };
+      }
+    }
     match self.phase.clone() {
       Phase::Idle => Start::Nothing,
       Phase::GoingBack { from, to, at: _ } => {
@@ -585,6 +653,9 @@ impl State {
         });
         let back = if list_allows { back } else { Back::NotAllowed };
         if back == Back::Yes && way_back_at_hand {
+          if let Some(image) = self.image.as_mut() {
+            image.rollback_attempts = image.rollback_attempts.saturating_add(1);
+          }
           let _ = (sha256, at);
           self.phase = Phase::GoingBack {
             from: from.clone(),
@@ -613,7 +684,13 @@ impl State {
   /// The way back could not be started: stay on the new release, once.
   pub fn go_back_failed(&mut self, now: u64, why: &str) {
     if let Phase::GoingBack { to, .. } = self.phase.clone() {
-      self.phase = Phase::Idle;
+      if self
+        .image
+        .as_ref()
+        .is_none_or(|image| image.rollback_attempts >= MAX_TRIES)
+      {
+        self.phase = Phase::Idle;
+      }
       self.finish("FAILED", &to, now, why);
     }
   }
@@ -644,7 +721,20 @@ impl State {
       self.way_back = None;
       self.seen = None;
       self.due = None;
-      self.finish("UPDATED", &to, now, "");
+      let rollback = self.image.as_mut().and_then(|image| {
+        image.retire = true;
+        image.restored.then(|| image.candidate.version.clone())
+      });
+      if let Some(failed) = rollback {
+        self.finish(
+          "ROLLED_BACK",
+          &failed,
+          now,
+          "The previous AppImage opened the main page",
+        );
+      } else {
+        self.finish("UPDATED", &to, now, "");
+      }
     }
     passed
   }

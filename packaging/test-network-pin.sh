@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks packaging/lib.sh's check_network_pin, which build-windows.sh,
+# Checks the updater source and packaging/lib.sh's check_network_pin, which build-windows.sh,
 # build-macos.sh and build-linux.sh run for --production builds: the web
 # bundle's 6529 Network id (BUILD.json network_move_env) and table hash
 # (BUILD.json wallet_tables) must
@@ -111,11 +111,34 @@ expect_refused "a missing node is named as such" "node is not on PATH"
 run pin_without_python "$same" "$host"
 expect_refused "a missing Python 3 is named as such" "no Python 3 on PATH"
 
-# Every production build runs it (comment lines do not count). The second
+# Stub the clean checkout and website checks to isolate the updater check.
+release_source() {
+  (
+    repo_root="$host"
+    git() { return 0; }
+    node() { return 0; }
+    check_release_source "$same" original
+  ) 2>&1
+}
+mkdir -p "$host/crates/updater-6529"
+printf 'import sys\nassert sys.flags.isolated and sys.dont_write_bytecode\n' > "$host/crates/updater-6529/verify.py"
+run release_source
+expect_pass "production accepts a verified updater"
+printf 'raise SystemExit("fixture rejected")\n' >> "$host/crates/updater-6529/verify.py"
+run release_source
+expect_refused "production stops when the updater check fails" "fixture rejected" "shared updater source check failed"
+
+# Every production build runs both checks (comment lines do not count). The second
 # grep reads to the end. With -q it stops at the first match; the first grep,
 # still writing a long script, then dies of SIGPIPE, and pipefail counts that
 # as a failure.
 for script in build-windows.sh build-macos.sh build-linux.sh; do
+  if grep -v '^[[:space:]]*#' "$pkg_dir/$script" \
+    | grep -F '[ $production -eq 0 ] || check_release_source "$web"' >/dev/null; then
+    ok "$script runs check_release_source for --production"
+  else
+    bad "$script does not run check_release_source for --production"
+  fi
   if grep -v '^[[:space:]]*#' "$pkg_dir/$script" \
     | grep -F '[ $production -eq 0 ] || check_network_pin "$web" "$repo_root"' >/dev/null; then
     ok "$script runs check_network_pin for --production"
