@@ -47,7 +47,11 @@ $env:DESKTOP_PACKAGING_WEB_DIR = $site
 $env:DESKTOP_PACKAGING_MAX_REL_PATH = '64'
 $env:DESKTOP_UPDATE_CHANNEL = 'test'
 $env:DESKTOP_UPDATE_FEED_URL = 'http://127.0.0.1:1/releases.json'
-$node = (Get-Command node.exe).Source
+# The toolchain can put Node and the checkout on different drives. Tauri
+# resolves resource names relative to src-tauri and drops drive prefixes.
+$node = 'target/qualification/node.exe'
+New-Item -ItemType Directory -Path 'src-tauri/target/qualification' | Out-Null
+Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination "src-tauri/$node"
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9355'
 $hashes = @{}
 $target = (Resolve-Path 'src-tauri/target/debug').Path
@@ -62,7 +66,7 @@ foreach ($n in 1..4) {
       resources = @{ $node = 'node/node.exe' }
       windows = @{
         webviewInstallMode = @{ type = 'skip' }
-        nsis = @{ installerHooks = (Resolve-Path "$PSScriptRoot/installer-hooks.nsh").Path }
+        nsis = @{ installerHooks = (Resolve-Path "$PSScriptRoot/installer-hooks.nsh").Path.Replace('\','/') }
       }
     }
   }
