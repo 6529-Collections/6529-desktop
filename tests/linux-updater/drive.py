@@ -130,7 +130,7 @@ class Case:
         self.env["DESKTOP_REHEARSAL_NORMAL_DELAY"] = (
             "0-0" if name in ("migration", "settings") else "1800-1800"
         )
-        if name in ("recovery", "interrupted_rollback"):
+        if name in ("recovery", "promotion_then_rollback", "interrupted_rollback"):
             self.env["DESKTOP_REHEARSAL_FAIL_START"] = version(2)
         self.app = path / "Applications" / "Renamed \u0394 6529.AppImage"
         # The type-2 FUSE runtime splits the two-byte Greek letter here.
@@ -334,7 +334,7 @@ class Case:
             self.confirm(self.feed, source)
         assert self.downloads == [2, 3]
 
-    def recovery(self):
+    def fail_update(self):
         self.launch(1)
         self.stage(1)
         self.quit()
@@ -342,10 +342,73 @@ class Case:
             self.previous(1)
             assert self.start().wait(timeout=30) == 3
             self.installed(2)
+
+    def recovery(self):
+        self.fail_update()
         self.complete_rollback()
 
-    def complete_rollback(self):
+    def interrupted_rollback(self):
+        self.fail_update()
         self.previous(1)
+
+        # The next .2 launch performs the real exchange and restarts.
+        # Interrupt the restored .1 before the server or page is ready.
+        starts = self.home / "starts"
+
+        def launches():
+            return starts.read_text(errors="surrogateescape").splitlines()
+
+        count = len(launches())
+        self.env["DESKTOP_REHEARSAL_FAIL_START"] = version(1)
+        assert self.start().wait(timeout=30) == 0
+        deadline = time.monotonic() + (80 if wayland else 30)
+        while time.monotonic() < deadline:
+            if self.state()["image"]["restored"]:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("Restored Desktop did not start")
+        restarted = launches()[count:]
+        assert len(restarted) == 2 and all(row.split("\t")[1] == str(self.app) for row in restarted)
+        # The restarted host is a separate process. Its parent exiting does
+        # not establish that Desktop itself has finished.
+        pid = int(restarted[-1].split("\t")[0])
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            pass
+        else:
+            try:
+                poll = select.poll()
+                poll.register(fd, select.POLLIN)
+                assert poll.poll(30000), "Interrupted Desktop did not exit"
+            finally:
+                os.close(fd)
+        log = self.data / "logs/web-server.log"
+        assert "DESKTOP_REHEARSAL_FAIL_START" in log.read_text(errors="replace")
+        self.check_interrupted_rollback(1)
+
+        # A second failed .1 start must never swap .2 back into place.
+        assert self.start().wait(timeout=30) == 3
+        self.check_interrupted_rollback(2)
+        self.env.pop("DESKTOP_REHEARSAL_FAIL_START")
+        self.complete_rollback(restored=True)
+
+    def check_interrupted_rollback(self, launches):
+        self.check()
+        assert not [event for v, event, _ in self.events if v == version(1)]
+        self.installed(1)
+        self.previous(2)
+        state = self.state()
+        assert (state.get("result") or {}).get("word") != "ROLLED_BACK"
+        assert state["image"]["restored"] and state["image"]["rollback_attempts"] == 1
+        phase = state["phase"]
+        assert phase["phase"] == "watching" and phase["to"] == version(1)
+        assert phase["launches"] == launches and phase["ready_at"] is None
+        assert self.downloads == [2]
+
+    def complete_rollback(self, *, restored=False):
+        self.previous(2 if restored else 1)
         self.launch(1)
         self.event(1, "state", "U9")
         self.previous(2)
@@ -479,7 +542,7 @@ class Case:
         assert self.downloads == [2, 3]
         assert digest(retained) == hashes[0] and os.access(retained, os.X_OK)
 
-    def interrupted_rollback(self):
+    def promotion_then_rollback(self):
         pending, retained = self.interrupt_promotion()
         for _ in range(3):
             assert self.start().wait(timeout=30) == 3
@@ -775,7 +838,8 @@ if __name__ == "__main__":
     hashes = [digest(artifact(n)) for n in range(4)]
     scenarios = ("startup", "signal", "readonly", "restart", "copies", "retry", "corrupt",
                  "interruption", "withdrawn", "unsafe", "nohealth", "settings", "recovery", "migration")
-    extended = ("replaced", "restaged", "supersession", "interrupted_rollback", "launcher", "resources")
+    extended = ("replaced", "restaged", "supersession", "promotion_then_rollback",
+                "interrupted_rollback", "launcher", "resources")
     wayland = sys.argv[3:4] == ["--wayland"]
     if wayland:
         selected = tuple(sys.argv[4:]) or scenarios

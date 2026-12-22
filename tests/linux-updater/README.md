@@ -21,7 +21,7 @@ launch mode gets its own display, session bus and network with loopback only.
 Each scenario gets a fresh home folder. A failed check stops the run and
 prints the last bridge events and host messages.
 
-The default run uses 14 scenarios per launch mode. To include the six
+The default run uses 14 scenarios per launch mode. To include the seven
 additional checks that run on pull requests, install `libglib2.0-bin` for
 `gio` and run the following command.
 
@@ -34,9 +34,14 @@ display, bus and network namespace and uses the same four images.
 
 - `replaced` and `restaged` change the installed file or the downloaded
   file after Desktop offered to restart. Desktop must withdraw the offer.
-- `supersession` and `interrupted_rollback` reconstruct an interrupted
-  file exchange with two saved versions. They check recovery after a
-  delayed start or repeated crashes. Neither test cuts power to the machine.
+- `supersession` and `promotion_then_rollback` reconstruct the files left
+  after a forward exchange stops before promotion of the saved copy.
+  One checks a delayed start. The other checks rollback after three crashes.
+- `interrupted_rollback` fails three starts of .2, lets Desktop exchange the
+  files and then stops the restored .1 twice before its page is ready.
+  Desktop must retain both files and withhold rollback confirmation until
+  .1 passes its health check. The test then checks the upgrade to .3.
+  These scenarios do not simulate a power cut.
 - `launcher` opens the registered desktop entry with GIO before and after
   the upgrade. Both launches must receive the expected link.
 - `resources` reports CPU, resident memory and read counts for the Desktop
