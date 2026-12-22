@@ -662,14 +662,51 @@ fn a_release_that_keeps_failing_to_start_goes_back_once() {
   );
   assert!(s.is_refused(&p));
   assert!(matches!(s.phase, Phase::GoingBack { .. }));
-  // The old release runs again.
-  assert_eq!(s.on_start("0.1.0-rc.2", NOW + 60, true), Start::Nothing);
+  // Before the previous release starts, no page can finish the rollback.
+  s.web_ready(&p.from, NOW);
+  assert!(!s.healthy(&p.from, NOW, true));
+  assert_eq!(s.on_start(&p.from, NOW + 60, true), Start::Watch);
+  s.web_ready(&p.version, NOW + 60);
+  assert!(!s.healthy(&p.from, NOW + 61, true));
+  assert!(s.result.is_none());
+  s.web_ready(&p.from, NOW + 62);
+  assert!(!s.healthy(&p.version, NOW + 63, true));
+  assert!(s.healthy(&p.from, NOW + 63, true));
   assert_eq!(s.result.as_ref().unwrap().word, "ROLLED_BACK");
+  assert_eq!(s.result.as_ref().unwrap().version, p.version);
   assert_eq!(s.phase, Phase::Idle);
   assert!(matches!(
     s.on_plan(Some(&p), NOW, true, &mut zero_rng),
     Step::Nothing(_)
   ));
+}
+
+#[test]
+fn a_failed_recovery_never_exchanges_the_apps_again() {
+  let p = plan(false);
+  let mut s = ready_state(&p);
+  s.begin_install(&p, NOW).unwrap();
+  for _ in 0..=MAX_LAUNCHES {
+    s.on_start(&p.version, NOW, true);
+  }
+  for attempt in 1..=MAX_LAUNCHES {
+    let at = NOW + u64::from(attempt) * DAY;
+    assert_eq!(s.on_start(&p.from, at, true), Start::Watch);
+    assert!(!s.healthy(&p.from, at, true));
+    assert!(s.result.is_none());
+    s.web_ready(&p.from, at);
+    // A crash after the page loaded loses that run's readiness.
+    s = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+  }
+  assert!(matches!(
+    s.on_start(&p.from, NOW + 4 * DAY, true),
+    Start::StuckOnProbation(_)
+  ));
+  assert_eq!(s.phase, Phase::Idle);
+  assert_eq!(s.refused.len(), 1);
+  assert!(s.is_refused(&p));
+  assert_eq!(s.result.as_ref().unwrap().word, "FAILED");
+  assert_eq!(s.result.unwrap().version, p.version);
 }
 
 #[test]
@@ -1576,12 +1613,20 @@ fn a_failed_probation_runs_the_kept_way_back() {
     .as_ref()
     .unwrap()
     .ends_with(format!("6529-Desktop_{RUNNING}_windows-x64-setup.exe")));
-  // rc.2 runs again: rolled back, and rc.3 (this file) is not offered again.
+  // Keep both installers until the restored app passes its startup check.
   let old = updater(&dir, &url, &GOOD, &apply);
   let way_back = dir.join("local").join("update").join("way-back");
   let staged = dir.join("local").join("update").join("download");
   assert!(way_back.exists());
   assert_eq!(old.at_start(Some(&f), NOW + 60), Ok(false));
+  assert!(old.load().result.is_none());
+  assert!(!old.healthy(NOW + 60, true));
+  old.web_ready(NOW + 61);
+  assert!(!old.healthy(NOW + 61 + HEALTHY_SECS - 1, false));
+  old.tidy();
+  assert!(way_back.exists());
+  assert!(std::fs::read_dir(&staged).unwrap().next().is_some());
+  assert!(old.healthy(NOW + 61 + HEALTHY_SECS, false));
   assert_eq!(old.load().result.unwrap().word, "ROLLED_BACK");
   let verdict = crate::updates::check::assess_with(&f, RUNNING, old.channel, NOW, old.platform);
   assert_eq!(
@@ -1614,6 +1659,38 @@ fn a_failed_probation_runs_the_kept_way_back() {
     Outcome::Nothing(_)
   ));
   let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_mac_restored_from_an_older_journal_checks_each_start() {
+  let dir = temp("mac-restored");
+  let apply = ok_apply();
+  let mut app = updater(&dir, "", &GOOD, &apply);
+  app.running = "0.1.0-rc.10".into();
+  for platform in [Platform::MacArm64, Platform::MacX64] {
+    app.platform = Some(platform);
+    let phase = serde_json::json!({
+      "phase": "going_back",
+      "from": app.running,
+      "to": "0.1.0-rc.11",
+      "at": NOW
+    });
+    let state: State = serde_json::from_value(serde_json::json!({"phase": phase})).unwrap();
+    assert_eq!(serde_json::to_value(&state.phase).unwrap(), phase);
+    app.save(&state).unwrap();
+    assert_eq!(app.at_start(None, NOW), Ok(false));
+    app.web_ready(NOW + 1);
+    assert_eq!(app.at_start(None, NOW + DAY), Ok(false));
+    assert!(!app.healthy(NOW + DAY, true));
+    assert!(app.load().result.is_none());
+    app.web_ready(NOW + DAY + 1);
+    assert!(app.healthy(NOW + DAY + 2, true));
+    let outcome = app.load().result.unwrap();
+    assert_eq!(outcome.word, "ROLLED_BACK");
+    assert_eq!(outcome.version, "0.1.0-rc.11");
+    assert!(apply.backs.lock().unwrap().is_empty());
+  }
+  std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1762,6 +1839,15 @@ fn every_state_has_its_standard_id_and_words() {
     b.on_start("0.1.0-rc.3", NOW, true);
   }
   b.on_start("0.1.0-rc.2", NOW, true);
+  assert_eq!(
+    id_of(&b, &facts(), NOW),
+    (
+      "U9".into(),
+      "Checking that 0.1.0-rc.2 runs properly.".into()
+    )
+  );
+  b.web_ready("0.1.0-rc.2", NOW);
+  assert!(b.healthy("0.1.0-rc.2", NOW, true));
   assert_eq!(
     id_of(&b, &facts(), NOW),
     (

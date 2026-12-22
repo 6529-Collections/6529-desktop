@@ -740,7 +740,7 @@ mod auto {
       let healthy = with_updater(&app2, |u| u.healthy(unix_now(), false));
       drop(page);
       if healthy == Some(true) {
-        log(&app2, "the new release runs properly");
+        log(&app2, "the running release passed its startup check");
         emit_state(&app2);
       }
       // By now an installer that started this app has finished.

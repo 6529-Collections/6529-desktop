@@ -135,7 +135,12 @@ fn state_of(s: &State, f: &Facts, now: u64, base: Base<'_>) -> Value {
         format!("Installing {to}."),
       )
     }
-    Phase::Watching { to, .. } => {
+    Phase::Watching { to, .. }
+    | Phase::GoingBack {
+      from: to,
+      watch: Some(_),
+      ..
+    } => {
       return base(
         "U9",
         "checking",

@@ -33,9 +33,13 @@ Windows verifies the recovery installer before offering a restart when
 an update supports rollback. On macOS the exchange keeps the previous app
 in place for recovery. Desktop checks the app again after either exchange.
 
-A new installation stays under observation until the main page loads and
-the website registers its navigation controls. A clean quit after that
-point or two minutes on the working page complete the check.
+Desktop checks startup after an update and after restoring a previous
+release. The main page must load and the website must register its
+navigation controls. A clean quit after that point or two minutes on the
+working page complete the check.
+
+The restored version runs its own check. On Windows and macOS,
+`0.1.0-rc.10` records the rollback as soon as it starts.
 
 ## Which builds install updates
 

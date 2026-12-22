@@ -606,7 +606,7 @@ impl Updater<'_> {
     // A way back that ended (went back, or failed to): the downloaded
     // installers of the refused release and of the way back are no longer
     // needed (rehearsal: 168 MB stayed until the next good update).
-    if was_going_back {
+    if was_going_back && !matches!(s.phase, Phase::GoingBack { watch: Some(_), .. }) {
       let _ = std::fs::remove_dir_all(self.way_back_dir());
       sweep(&self.staging(), &[]);
     }
