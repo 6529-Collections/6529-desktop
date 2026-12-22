@@ -386,3 +386,149 @@ fn process_death_releases_the_lock_and_each_phase_can_resume() {
     c.install().unwrap();
     assert_eq!(fs::read(&c.app).unwrap(), NEW);
 }
+
+#[test]
+fn failed_supersession_preserves_the_working_pair_and_can_retry() {
+    let c = Case::new();
+    c.install().unwrap();
+    let bytes = [NEW, b"-third"].concat();
+    fs::write(&c.download, &bytes).unwrap();
+    let (size, hash) = measure(bytes.as_slice()).unwrap();
+    let third = Artifact {
+        size,
+        sha256: &hash,
+    };
+    let slot = c.slot();
+    for _ in 0..4 {
+        let app = AppImage::open(&c.app).unwrap();
+        let result = app.install_if(&c.download, c.new_image(), third, || {
+            // The destination becomes read-only after staging.
+            fs::set_permissions(&c.dir, Permissions::from_mode(0o555)).unwrap();
+            true
+        });
+        fs::set_permissions(&c.dir, Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        assert!(app.can_restore(c.new_image(), c.old()));
+        assert_eq!(fs::read_dir(&slot).unwrap().count(), 1);
+    }
+    let app = AppImage::open(&c.app).unwrap();
+    assert!(app
+        .install_if(&c.download, c.new_image(), third, || false)
+        .is_err());
+    assert!(app.can_restore(c.new_image(), c.old()));
+    app.install(&c.download, c.new_image(), third).unwrap();
+    assert!(app.can_restore(third, c.new_image()));
+    assert_eq!(fs::read(slot.join("retained-1")).unwrap(), OLD);
+    assert!(!slot.join("retained-2").exists());
+}
+
+#[test]
+fn three_supersessions_preserve_every_generation_and_stop_before_another_copy() {
+    let c = Case::new();
+    let versions: Vec<_> = (1..=6u8).map(|n| [OLD, &[n]].concat()).collect();
+    let digests: Vec<_> = versions
+        .iter()
+        .map(|b| measure(b.as_slice()).unwrap())
+        .collect();
+    let file = |i: usize| Artifact {
+        size: digests[i].0,
+        sha256: &digests[i].1,
+    };
+    fs::write(&c.app, &versions[0]).unwrap();
+    for (i, bytes) in versions.iter().enumerate().take(5).skip(1) {
+        fs::write(&c.download, bytes).unwrap();
+        let app = AppImage::open(&c.app).unwrap();
+        app.install(&c.download, file(i - 1), file(i)).unwrap();
+        assert!(app.can_restore(file(i), file(i - 1)));
+    }
+    fs::write(&c.download, &versions[5]).unwrap();
+    let app = AppImage::open(&c.app).unwrap();
+    assert!(app
+        .install_if(&c.download, file(4), file(5), || panic!(
+            "staged despite full capacity"
+        ))
+        .is_err());
+    assert!(app.can_restore(file(4), file(3)));
+    for (n, bytes) in versions.iter().take(3).enumerate() {
+        assert_eq!(
+            fs::read(c.slot().join(format!("retained-{}", n + 1))).unwrap(),
+            *bytes
+        );
+    }
+    app.confirm(file(4), file(3)).unwrap();
+    app.install(&c.download, file(4), file(5)).unwrap();
+    assert!(app.can_restore(file(5), file(4)));
+}
+
+#[test]
+fn an_interrupted_supersession_recovers_before_or_after_archiving_the_older_copy() {
+    for archived in [false, true] {
+        let c = Case::new();
+        c.install().unwrap();
+        let slot = c.slot();
+        let bytes = [NEW, b"-third"].concat();
+        let (size, hash) = measure(bytes.as_slice()).unwrap();
+        let third = Artifact {
+            size,
+            sha256: &hash,
+        };
+        // Simulate death after the successful swap of C with B, on
+        // either side of the rename that saves A for manual recovery.
+        let pending = slot.join(format!("exchange-{}-{}", c.new, hash));
+        fs::rename(&c.app, &pending).unwrap();
+        fs::write(&c.app, &bytes).unwrap();
+        fs::set_permissions(&c.app, Permissions::from_mode(0o700)).unwrap();
+        for n in 2..=3 {
+            fs::write(slot.join(format!("retained-{n}")), [n]).unwrap();
+        }
+        if archived {
+            fs::rename(slot.join("previous"), slot.join("retained-1")).unwrap();
+        }
+        for _ in 0..2 {
+            let app = AppImage::open(&c.app).unwrap();
+            assert!(app.can_restore(third, c.new_image()));
+            assert_eq!(fs::read(slot.join("retained-1")).unwrap(), OLD);
+            assert!(!pending.exists());
+        }
+    }
+}
+
+#[test]
+fn a_failed_postcheck_keeps_every_copy_and_verifies_the_retry() {
+    let c = Case::new();
+    c.install().unwrap();
+    let bytes = [NEW, b"-third"].concat();
+    fs::write(&c.download, &bytes).unwrap();
+    let (size, hash) = measure(bytes.as_slice()).unwrap();
+    let third = Artifact {
+        size,
+        sha256: &hash,
+    };
+    let slot = c.slot();
+    let pending = slot.join(format!("exchange-{}-{}", c.new, hash));
+    let app = AppImage::open(&c.app).unwrap();
+    assert!(app
+        .install_if(&c.download, c.new_image(), third, || {
+            fs::write(slot.join("incoming"), OLD).unwrap();
+            true
+        })
+        .is_err());
+    assert!(app.can_restore(c.new_image(), c.old()));
+    drop(app);
+    let app = AppImage::open(&c.app).unwrap();
+    for _ in 0..4 {
+        assert!(app.install(&c.download, c.new_image(), third).is_err());
+        assert!(app.can_restore(c.new_image(), c.old()));
+        assert_eq!(fs::read(&pending).unwrap(), OLD);
+        assert!(!slot.join("retained-1").exists());
+    }
+    fs::write(&pending, &bytes).unwrap();
+    assert!(app
+        .install_if(&c.download, c.new_image(), third, || false)
+        .is_err());
+    assert_eq!(fs::read(&pending).unwrap(), bytes);
+    assert!(app.can_restore(c.new_image(), c.old()));
+    app.install(&c.download, c.new_image(), third).unwrap();
+    assert!(app.can_restore(third, c.new_image()));
+    assert_eq!(fs::read(slot.join("retained-1")).unwrap(), OLD);
+}

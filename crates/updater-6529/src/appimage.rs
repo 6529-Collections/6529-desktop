@@ -19,6 +19,8 @@ const DIR: OFlags = OFlags::DIRECTORY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
 const PREVIOUS: &str = "previous";
+const RETAINED: [&str; 3] = ["retained-1", "retained-2", "retained-3"];
+const FULL: &str = "Three older copies remain. Keep a working backup and use the manual download.";
 
 fn ensure(ok: bool, message: &'static str) -> io::Result<()> {
     if ok {
@@ -148,6 +150,7 @@ enum Source {
     Saved,
     Staged,
     Superseding,
+    Retry,
 }
 
 impl AppImage {
@@ -200,7 +203,9 @@ impl AppImage {
             "The update folder must be private",
         )?;
         flock(&slot, FlockOperation::NonBlockingLockExclusive)?;
-        Ok(Self { dir, name, slot })
+        let app = Self { dir, name, slot };
+        app.resume()?;
+        Ok(app)
     }
 
     fn current(&self, record: Artifact<'_>) -> io::Result<()> {
@@ -210,9 +215,9 @@ impl AppImage {
         )
     }
 
-    fn previous(&self, record: Artifact<'_>) -> io::Result<()> {
+    fn saved(&self, name: &str, record: Artifact<'_>) -> io::Result<()> {
         ensure(
-            record.matches(image(&self.slot, PREVIOUS.as_ref())?)?,
+            record.matches(image(&self.slot, name.as_ref())?)?,
             "The saved AppImage differs from the release list",
         )
     }
@@ -227,7 +232,7 @@ impl AppImage {
     }
 
     pub fn can_restore(&self, current: Artifact<'_>, previous: Artifact<'_>) -> bool {
-        self.current(current).is_ok() && self.previous(previous).is_ok()
+        self.current(current).is_ok() && self.saved(PREVIOUS, previous).is_ok()
     }
 
     fn sync(&self) -> io::Result<()> {
@@ -235,11 +240,67 @@ impl AppImage {
         self.slot.sync_all()
     }
 
+    // While superseding B, keep its rollback file A at "previous". Swap
+    // the new candidate C directly with B in a separate slot. A crash
+    // leaves either the original pair intact or B here for promotion.
+    fn recovery_names(&self) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in rustix::fs::Dir::read_from(&self.slot)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if name.starts_with("exchange-") || RETAINED.contains(&name) {
+                names.push(name.to_owned());
+                ensure(names.len() <= RETAINED.len() + 1, FULL)?;
+            }
+        }
+        Ok(names)
+    }
+
+    fn resume(&self) -> io::Result<()> {
+        let mut pending = self.recovery_names()?;
+        pending.retain(|n| n.starts_with("exchange-"));
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let (_, live) = crate::measure(image(&self.dir, self.name.as_ref())?)?;
+        let mut found = None;
+        for name in pending {
+            let Some((before, after)) = name["exchange-".len()..].split_once('-') else {
+                continue;
+            };
+            // The name records intent only. Match both actual files. Running
+            // or retiring either still requires the caller's verified records.
+            if before != after
+                && live == after
+                && crate::measure(image(&self.slot, name.as_ref())?)?.1 == before
+            {
+                ensure(
+                    found.is_none(),
+                    "More than one possible AppImage recovery file",
+                )?;
+                found = Some(name);
+            }
+        }
+        if let Some(name) = found {
+            self.promote(&name)?;
+        }
+        Ok(())
+    }
+
+    fn promote(&self, name: &str) -> io::Result<()> {
+        if self.occupied()? {
+            self.retain_previous()?;
+        }
+        self.move_slot(name, PREVIOUS)
+    }
+
     // Never run or silently discard an unrelated saved file. A new release
     // can supersede an unhealthy one. Leave the older generation available
     // for manual recovery, with a hard bound on total retained copies.
     fn retain_previous(&self) -> io::Result<()> {
-        for name in ["retained-1", "retained-2", "retained-3"] {
+        for name in RETAINED {
             match renameat_with(
                 &self.slot,
                 PREVIOUS,
@@ -252,9 +313,7 @@ impl AppImage {
                 Err(e) => return Err(e.into()),
             }
         }
-        Err(io::Error::other(
-            "Three older copies remain. Keep a working backup and use the manual download.",
-        ))
+        Err(io::Error::other(FULL))
     }
 
     fn exchange(
@@ -269,20 +328,25 @@ impl AppImage {
             "The release list names the same file twice",
         )?;
         self.current(before)?;
-        if source == Source::Superseding {
-            ensure(
-                after.matches(image(&self.slot, "incoming".as_ref())?)?,
-                "The staged AppImage changed",
-            )?;
+        let pending = format!("exchange-{}-{}", before.sha256, after.sha256);
+        let replacing = matches!(source, Source::Superseding | Source::Retry);
+        let other = if replacing {
+            pending.as_str()
         } else {
-            self.previous(after)?;
-        }
+            PREVIOUS
+        };
+        let checked = if source == Source::Superseding {
+            "incoming"
+        } else {
+            other
+        };
+        self.saved(checked, after)?;
         let swap = || {
             renameat_with(
                 &self.dir,
                 &self.name,
                 &self.slot,
-                PREVIOUS,
+                other,
                 RenameFlags::EXCHANGE,
             )
         };
@@ -295,34 +359,42 @@ impl AppImage {
             return Err(io::Error::other("The application paused the update"));
         }
         if source == Source::Superseding {
-            self.retain_previous()?;
-            self.save_incoming()?;
+            self.move_slot("incoming", other)?;
         }
-        swap()?;
+        if let Err(e) = swap() {
+            if source == Source::Superseding {
+                // This new copy never ran. Leave earlier retries alone.
+                self.current(before)?;
+                self.saved(other, after)?;
+                self.move_slot(other, "incoming")?;
+            }
+            return Err(e.into());
+        }
         let verify = || {
             self.sync()
                 .and_then(|_| self.current(after))
-                .and_then(|_| self.previous(before))
+                .and_then(|_| self.saved(other, before))
         };
         if let Err(e) = verify() {
             // Undo only our exchange. Never delete either copy after a failed check.
             swap()?;
             self.sync()?;
             self.current(before)?;
-            self.previous(after)?;
+            self.saved(other, after)?;
             return Err(e);
+        }
+        if replacing {
+            // Both names were checked and synced. A promotion interrupted
+            // here is resumed on open, without running the exchange again.
+            // Reporting an install failure would discard the application's
+            // probation record even though the new image is already live.
+            let _ = self.promote(other);
         }
         Ok(())
     }
 
-    fn save_incoming(&self) -> io::Result<()> {
-        renameat_with(
-            &self.slot,
-            "incoming",
-            &self.slot,
-            PREVIOUS,
-            RenameFlags::NOREPLACE,
-        )?;
+    fn move_slot(&self, from: &str, to: &str) -> io::Result<()> {
+        renameat_with(&self.slot, from, &self.slot, to, RenameFlags::NOREPLACE)?;
         self.slot.sync_all()
     }
 
@@ -355,6 +427,16 @@ impl AppImage {
         if superseded && after.matches(image(&self.slot, PREVIOUS.as_ref())?)? {
             return self.exchange(before, after, permitted, Source::Saved);
         }
+        if superseded {
+            let pending = format!("exchange-{}-{}", before.sha256, after.sha256);
+            let saved = self.recovery_names()?;
+            ensure(saved.len() <= RETAINED.len(), FULL)?;
+            if saved.contains(&pending) {
+                return self.exchange(before, after, permitted, Source::Retry);
+            }
+            // A pending exchange also counts against the retention limit.
+            ensure(saved.len() < RETAINED.len(), FULL)?;
+        }
         let source = download(source)?;
         // This scratch name can be a partial write from an interrupted attempt.
         // Under the exclusive lock discard it without following any links.
@@ -380,7 +462,7 @@ impl AppImage {
             let source = if superseded {
                 Source::Superseding
             } else {
-                self.save_incoming()?;
+                self.move_slot("incoming", PREVIOUS)?;
                 Source::Staged
             };
             self.exchange(before, after, permitted, source)
@@ -407,7 +489,7 @@ impl AppImage {
         if !self.occupied()? {
             return self.slot.sync_all();
         }
-        self.previous(previous)?;
+        self.saved(PREVIOUS, previous)?;
         unlinkat(&self.slot, PREVIOUS, AtFlags::empty())?;
         self.slot.sync_all()
     }
