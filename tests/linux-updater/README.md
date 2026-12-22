@@ -21,6 +21,29 @@ launch mode gets its own display, session bus and network with loopback only.
 Each scenario gets a fresh home folder. A failed check stops the run and
 prints the last bridge events and host messages.
 
+The default run uses 14 scenarios per launch mode. To include the six
+additional checks that run on pull requests, install `libglib2.0-bin` for
+`gio` and run the following command.
+
+```sh
+bash tests/linux-updater/run.sh --extended
+```
+
+Each mode runs the original 14 checks first. A second pass gets a new
+display, bus and network namespace and uses the same four images.
+
+- `replaced` and `restaged` change the installed file or the downloaded
+  file after Desktop offered to restart. Desktop must withdraw the offer.
+- `supersession` and `interrupted_rollback` reconstruct an interrupted
+  file exchange with two saved versions. They check recovery after a
+  delayed start or repeated crashes. Neither test cuts power to the machine.
+- `launcher` opens the registered desktop entry with GIO before and after
+  the upgrade. Both launches must receive the expected link.
+- `resources` reports CPU, resident memory and read counts for the Desktop
+  process during two ten-second samples. Reads include cached input. The
+  timings include controller checks. Performance has no pass threshold.
+  The update still has to complete.
+
 Pull requests run the extraction tests and use FUSE when the runner has a
 writable device. A warning about a missing device leaves FUSE untested.
 Keep **Require a writable FUSE device** enabled when running the workflow
@@ -35,7 +58,8 @@ the website, Core, signing inputs and package built for distribution.
 ## Wayland on a disposable machine
 
 Use a separate test VM without a network adapter. Start one Wayland
-compositor and a session bus for a regular test user. Copy the controller
+compositor and a session bus for a regular test user. The controller finds the Wayland
+compositor and session bus in the guest. Copy the controller
 and the four test images, digests and signed lists from the test build
 into that VM. Keep the files inside the test VM. Use a fresh folder for each run.
 

@@ -2,6 +2,13 @@
 # Run from a clean checkout with RC10 history and a disposable build account.
 set -euo pipefail
 umask 077
+passes=(standard)
+if [[ $# == 1 && $1 == --extended ]]; then
+  passes+=(extended)
+elif [[ $# != 0 ]]; then
+  echo "Usage: bash tests/linux-updater/run.sh [--extended]" >&2
+  exit 2
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 [[ "$(uname -sm)" == "Linux x86_64" && $EUID != 0 ]] || {
@@ -40,12 +47,17 @@ for mode in extract fuse; do
     fi
     device+=(--dev-bind /dev/fuse /dev/fuse)
   fi
-  env -i PATH=/usr/bin:/bin HOME=/tmp/home LANG=C.UTF-8 \
-    bwrap --unshare-all --die-with-parent --ro-bind /usr /usr \
-    --symlink /usr/lib /lib --symlink /usr/lib64 /lib64 \
-    --symlink /usr/bin /bin --symlink /usr/sbin /sbin "${etc[@]}" \
-    --proc /proc --dev /dev "${device[@]}" --ro-bind /sys /sys \
-    --tmpfs /tmp --tmpfs /run --tmpfs /var --ro-bind "$work/releases" /releases \
-    --ro-bind "$here" /test --chdir /tmp -- \
-    /bin/bash /test/display.sh "$mode"
+  for pass in "${passes[@]}"; do
+    flags=()
+    if [[ $pass == extended ]]; then flags+=(--extended); fi
+    echo "Testing $mode ($pass)"
+    env -i PATH=/usr/bin:/bin HOME=/tmp/home LANG=C.UTF-8 \
+      bwrap --unshare-all --die-with-parent --ro-bind /usr /usr \
+      --symlink /usr/lib /lib --symlink /usr/lib64 /lib64 \
+      --symlink /usr/bin /bin --symlink /usr/sbin /sbin "${etc[@]}" \
+      --proc /proc --dev /dev "${device[@]}" --ro-bind /sys /sys \
+      --tmpfs /tmp --tmpfs /run --tmpfs /var --ro-bind "$work/releases" /releases \
+      --ro-bind "$here" /test --chdir /tmp -- \
+      /bin/bash /test/display.sh "$mode" "${flags[@]}"
+  done
 done

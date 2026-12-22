@@ -17,4 +17,4 @@ if [[ $1 == fuse ]]; then
     setpriv "--bounding-set=-all,+sys_admin" "--inh-caps=-all,+sys_admin" "--ambient-caps=-all,+sys_admin")
 fi
 exec xvfb-run -a -s "-screen 0 1366x850x24 -nolisten tcp -noreset" \
-  dbus-run-session -- "${args[@]}" python3 -I -u /test/drive.py "$1" /releases
+  dbus-run-session -- "${args[@]}" python3 -I -u /test/drive.py "$1" /releases "${@:2}"

@@ -57,6 +57,7 @@ class Handler(BaseHTTPRequestHandler):
         case = self.server.case
         reply = ""
         if event == "poll":
+            case.poll_count += 1
             try:
                 reply = case.commands.get_nowait()
             except queue.Empty:
@@ -129,11 +130,11 @@ class Case:
         self.env["DESKTOP_REHEARSAL_NORMAL_DELAY"] = (
             "0-0" if name in ("migration", "settings") else "1800-1800"
         )
-        if name == "recovery":
+        if name in ("recovery", "interrupted_rollback"):
             self.env["DESKTOP_REHEARSAL_FAIL_START"] = version(2)
         self.app = path / "Applications" / "Renamed \u0394 6529.AppImage"
         # The type-2 FUSE runtime splits the two-byte Greek letter here.
-        if name in ("startup", "restart"):
+        if name in ("startup", "restart", "launcher"):
             self.app = self.app.with_name("6529 \u03a9 AppImage.AppImage")
         self.app.parent.mkdir()
         first = 0 if name == "migration" else 1
@@ -142,6 +143,7 @@ class Case:
         self.store = self.data / "store.json"
         self.saved_store = None
         shutil.copy2(artifact(first), self.app)
+        self.poll_count = 0
         self.commands = queue.Queue()
         self.events = []
         self.downloads = []
@@ -173,9 +175,12 @@ class Case:
             time.sleep(0.1)
         raise AssertionError((n, name, value, self.events[-8:]))
 
-    def previous(self, n):
+    def slot(self):
         key = hashlib.sha256(os.fsencode(self.app.name)).hexdigest()
-        path = self.app.parent / f".6529-update-{key}" / "previous"
+        return self.app.parent / f".6529-update-{key}"
+
+    def previous(self, n):
+        path = self.slot() / "previous"
         if n is None:
             assert not path.exists()
         else:
@@ -193,13 +198,17 @@ class Case:
             root = root / "appimages" / hashlib.sha256(os.fsencode(self.app)).hexdigest()
         return json.loads((root / "auto.json").read_text())
 
-    def start(self, *args):
+    def start(self, *args, handler=False):
         self.events.clear()
         # Move the one-second rehearsal hold well outside this launch.
         point = (int(time.time()) + 3600) % 86400
         self.env["DESKTOP_REHEARSAL_HOLD"] = f"{point}-{(point + 1) % 86400}"
+        command = [self.app, *args]
+        if handler:
+            entry = self.data.parent / "applications/io.6529.desktop.dev-handler.desktop"
+            command = ["gio", "launch", entry, *args]
         with self.log.open("ab") as log:
-            return subprocess.Popen([self.app, *args], stdin=subprocess.DEVNULL, stdout=log,
+            return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, env=self.env, cwd=self.home)
 
     def loaded(self, n):
@@ -227,8 +236,8 @@ class Case:
         print(f"  Loaded {version(n)} via {mode}, verified executable and profile")
         return int(argc)
 
-    def launch(self, n, *args):
-        self.process = self.start(*args)
+    def launch(self, n, *args, handler=False):
+        self.process = self.start(*args, handler=handler)
         self.loaded(n)
 
     def quit(self):
@@ -333,6 +342,9 @@ class Case:
             self.previous(1)
             assert self.start().wait(timeout=30) == 3
             self.installed(2)
+        self.complete_rollback()
+
+    def complete_rollback(self):
         self.previous(1)
         self.launch(1)
         self.event(1, "state", "U9")
@@ -363,6 +375,165 @@ class Case:
         self.quit()
         self.confirm(3, 1)
         assert self.downloads == [2, 3]
+
+    def launcher(self):
+        # Let Desktop register and check its handler. GIO gets that file
+        # directly, so the test does not use the user's default applications.
+        self.launch(1)
+        self.quit()
+        self.launch(1, "localcore6529://navigate/lab", handler=True)
+        self.event(1, "navigate", "/lab")
+        self.stage(1)
+        self.quit()
+        self.installed(2)
+        self.previous(1)
+        self.launch(2, "localcore6529://navigate/second", handler=True)
+        self.event(2, "navigate", "/second")
+        self.event(2, "state", "U9")
+        assert [p for _, e, p in self.events if e == "navigate"] == ["/second"]
+        self.quit()
+        self.installed(2)
+        self.previous(None)
+        assert self.downloads == [2]
+
+    def replaced(self):
+        self.changed_file(installed=True)
+
+    def restaged(self):
+        self.changed_file(installed=False)
+
+    def changed_file(self, *, installed):
+        self.launch(1)
+        self.stage(1)
+        if installed:
+            path = self.app
+        else:
+            path, = self.home.rglob(artifact(2).name)
+            assert path.parent.name == "download" and path.resolve().is_relative_to(self.home)
+        assert path.is_file() and not path.is_symlink()
+        # Model another maintenance operation after Desktop displayed U8.
+        replacement = path.with_suffix(".replacement")
+        shutil.copy2(artifact(3), replacement)
+        os.replace(replacement, path)
+        assert not self.event(1, "state", "U14")["canInstall"]
+        time.sleep(5.5)  # Desktop spaces out requests from the page.
+        self.commands.put("install")
+        command, reason = self.event(1, "refusal")
+        expected = "differs from the signed release list" if installed else "download changed"
+        assert command == "install" and expected in reason, reason
+        self.quit()
+        current = 3 if installed else 1
+        self.installed(current)
+        self.previous(None)
+        self.launch(current)
+        self.quit()
+        self.installed(current)
+        self.previous(None)
+        assert self.downloads == [2]
+
+    def interrupt_promotion(self):
+        self.launch(1)
+        self.stage(1)
+        slot = self.slot()
+        assert slot.is_dir() and not slot.is_symlink()
+        previous = slot / "previous"
+        retained = slot / "retained-1"
+        shutil.copy2(artifact(0), previous)
+        self.quit()
+        self.installed(2)
+        self.previous(1)
+        assert digest(retained) == hashes[0] and os.access(retained, os.X_OK)
+        # Reconstruct the state after file exchange but before Desktop
+        # promotes .1 to the rollback file. No power failure is simulated.
+        pending = slot / f"exchange-{hashes[1]}-{hashes[2]}"
+        previous.rename(pending)
+        retained.rename(previous)
+        return pending, retained
+
+    def check_saved_pair(self):
+        files = list(self.slot().iterdir())
+        assert sorted(digest(p) for p in files) == sorted([hashes[0], hashes[1]])
+        assert all(os.access(p, os.X_OK) for p in files)
+
+    def supersession(self):
+        pending, retained = self.interrupt_promotion()
+        self.defer = True
+        self.launch(2)
+        self.quit()
+        self.installed(2)
+        assert self.state()["phase"]["phase"] == "watching"
+        self.check_saved_pair()
+        self.defer = False
+        self.launch(2)
+        self.event(2, "state", "U9")
+        self.previous(1)
+        assert not pending.exists() and digest(retained) == hashes[0]
+        self.quit()
+        self.installed(2)
+        self.previous(None)
+        self.feed = 3
+        self.launch(2)
+        self.stage(2)
+        self.quit()
+        self.confirm(3, 2)
+        assert self.downloads == [2, 3]
+        assert digest(retained) == hashes[0] and os.access(retained, os.X_OK)
+
+    def interrupted_rollback(self):
+        pending, retained = self.interrupt_promotion()
+        for _ in range(3):
+            assert self.start().wait(timeout=30) == 3
+            self.installed(2)
+            self.check_saved_pair()
+        assert not pending.exists() and digest(retained) == hashes[0]
+        self.complete_rollback()
+        assert digest(retained) == hashes[0] and os.access(retained, os.X_OK)
+
+    def sample_host(self):
+        process = Path("/proc") / str(self.pid)
+        assert (process / "exe").readlink() == self.host
+        # After the command name the first field is state (field 3).
+        fields = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+        cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        rss = int(fields[21]) * os.sysconf("SC_PAGE_SIZE") / 1024**2
+        try:
+            lines = (process / "io").read_text().splitlines()
+            reads = int(dict(line.split(": ") for line in lines)["rchar"])
+        except (PermissionError, FileNotFoundError):
+            # Some kernels withhold process I/O counters.
+            reads = None
+        return time.monotonic(), cpu, rss, reads, self.poll_count
+
+    def observe(self, state):
+        start, cpu, rss, reads, polls = self.sample_host()
+        time.sleep(10)
+        end, final_cpu, final_rss, final_reads, final_polls = self.sample_host()
+        elapsed = end - start
+        read_mib = "unavailable"
+        if reads is not None and final_reads is not None:
+            read_mib = f"{(final_reads - reads) / 1024**2:.3f}"
+        print(f"Desktop {mode} {state} over {elapsed:.2f}s, {final_polls - polls} polls, "
+              f"{(final_cpu - cpu) * 100 / elapsed:.2f}% of one core, "
+              f"RSS {rss:.1f} to {final_rss:.1f} MiB, rchar {read_mib} MiB")
+        self.installed(1)
+
+    def resources(self):
+        start = time.monotonic()
+        self.launch(1)
+        loaded = time.monotonic() - start
+        self.observe("idle")
+        assert not self.downloads
+        start = time.monotonic()
+        self.stage(1)
+        staged = time.monotonic() - start
+        self.observe("ready")
+        start = time.monotonic()
+        self.quit()
+        closed = time.monotonic() - start
+        self.confirm(2, 1)
+        assert self.downloads == [2]
+        print(f"Desktop {mode} including checks, launch {loaded:.3f}s, "
+              f"stage {staged:.3f}s, quit and install {closed:.3f}s")
 
     def settings(self):
         self.launch(1)
@@ -604,13 +775,16 @@ if __name__ == "__main__":
     hashes = [digest(artifact(n)) for n in range(4)]
     scenarios = ("startup", "signal", "readonly", "restart", "copies", "retry", "corrupt",
                  "interruption", "withdrawn", "unsafe", "nohealth", "settings", "recovery", "migration")
+    extended = ("replaced", "restaged", "supersession", "interrupted_rollback", "launcher", "resources")
     wayland = sys.argv[3:4] == ["--wayland"]
     if wayland:
         selected = tuple(sys.argv[4:]) or scenarios
-        if not set(selected).issubset(scenarios):
+        if not set(selected).issubset(scenarios + extended):
             raise SystemExit("Unknown Wayland test scenario")
         connect_wayland_guest()
         scenarios = selected
+    elif sys.argv[3:] == ["--extended"]:
+        scenarios = extended
     elif len(sys.argv) != 3:
         raise SystemExit("Expected launch mode and releases directory")
     for scenario in scenarios:

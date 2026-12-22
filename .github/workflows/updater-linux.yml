@@ -39,7 +39,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config file libwebkit2gtk-4.1-dev libgtk-3-dev \
             libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libdbus-1-dev \
-            xvfb xauth python3-xlib dbus dbus-x11 xdg-utils desktop-file-utils \
+            xvfb xauth python3-xlib dbus dbus-x11 xdg-utils desktop-file-utils libglib2.0-bin \
             bubblewrap fuse3 shellcheck squashfs-tools
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Check rehearsal scripts
@@ -59,4 +59,4 @@ jobs:
       - name: Exercise packaged Desktop against a local signed feed
         env:
           REQUIRE_FUSE: ${{ inputs.require_fuse && '1' || '0' }}
-        run: bash tests/linux-updater/run.sh
+        run: bash tests/linux-updater/run.sh --extended
