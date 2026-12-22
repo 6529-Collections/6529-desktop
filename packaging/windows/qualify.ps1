@@ -34,8 +34,7 @@ $env:DESKTOP_UPDATE_FEED_URL = 'http://127.0.0.1:1/releases.json'
 # The toolchain can put Node and the checkout on different drives. Tauri
 # resolves resource names relative to src-tauri and drops drive prefixes.
 $node = 'target/qualification/node.exe'
-New-Item -ItemType Directory -Path 'src-tauri/target/qualification' | Out-Null
-Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination "src-tauri/$node"
+$nodeHash = (Get-FileHash -LiteralPath "src-tauri/$node").Hash
 $hashes = @{}
 $buildDifferences = @()
 $extractor = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
@@ -101,8 +100,15 @@ function Invoke-Package([int]$n) {
   Write-Host "Installed $n SHA256 $installed"
   if ($installed -ne $hashes[$n]) { throw "Program $n differs from its installer" }
   if (!(Test-Path $uninstallKey)) { throw 'Missing installed product record' }
+  if ((Get-FileHash -LiteralPath "$dest/node/node.exe").Hash -ne $nodeHash) {
+    throw 'Installer changed the Node runtime'
+  }
   if ((Get-FileHash -LiteralPath "$dest/web/server.js").Hash -ne (Get-FileHash "$site/server.js").Hash) {
     throw 'The sample site did not survive installation'
+  }
+  if ($n -eq 1) {
+    python -IB "$PSScriptRoot/probe.py" $dest
+    if ($LASTEXITCODE) { throw 'Installed Node preflight failed' }
   }
 }
 function Test-Launch([int]$n, [bool]$before, [bool]$after) {
@@ -112,11 +118,13 @@ function Test-Launch([int]$n, [bool]$before, [bool]$after) {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
   }
   $start = [Diagnostics.Stopwatch]::StartNew()
-  $app = Start-Process -FilePath $exe -PassThru -RedirectStandardError "$lab/err" -RedirectStandardOutput "$lab/out"
+  $log = Join-Path $localDir 'logs/web-server.log'
+  $err = Join-Path $lab ([guid]::NewGuid().ToString() + '.stderr')
+  $app = Start-Process -FilePath $exe -PassThru -RedirectStandardError $err -RedirectStandardOutput "$lab/out"
   while (!(Test-Path -LiteralPath $result)) {
     if ($app.HasExited -or $start.Elapsed.TotalSeconds -gt 90) {
-      $trace = @("$lab/err","$lab/out","$localDir/logs/web-server.log","$profileDir/logs/web-server.log")
-      $patterns = 'startup: [a-z ]+\+\d+ ms|web server failed|web server exited|WebView2|bundled Node|panicked at|the main window did not open'
+      $trace = @($err,"$lab/out",$log,"$profileDir/logs/web-server.log")
+      $patterns = 'startup: [a-z ]+\+\d+ ms|web server failed|web server exited before it was ready \(exit code: [0-9a-fx-]+\)|WebView2|bundled Node|panicked at|the main window did not open|fake web|READY4|MODULE_NOT_FOUND|EADDRINUSE|ENOENT|EACCES|EPERM|SyntaxError|ReferenceError|TypeError|ERR_[A-Z_]+|Cannot find module|Node\.js v[0-9.]+|server\.js:\d+'
       Get-Content $trace -ErrorAction SilentlyContinue | Select-String -Pattern $patterns -AllMatches |
         ForEach-Object { $_.Matches.Value } | Select-Object -Last 24
       if (Test-Path "$result.steps") { Write-Host "Browser progress $(Get-Content "$result.steps" -Raw)" }
@@ -128,7 +136,15 @@ function Test-Launch([int]$n, [bool]$before, [bool]$after) {
   $marker = if ($n -eq 1) { $null } else { 'synthetic' }
   $expected = @($version,'tauri','local','win32','x64','localcore6529',$true,$version,$marker,$before,$before,$after,$after)
   if ((ConvertTo-Json -InputObject $report[1] -Compress) -cne (ConvertTo-Json -InputObject $expected -Compress)) {
+    if (Test-Path "$result.steps") { Write-Host "Browser progress $(Get-Content "$result.steps" -Raw)" }
     throw "Wrong profile, version or settings for $version"
+  }
+  $ready = 'startup: main page ready +'
+  while (!(Test-Path $log) -or !(Select-String -Quiet -LiteralPath $log -SimpleMatch $ready)) {
+    if ($app.HasExited -or $start.Elapsed.TotalSeconds -gt 90) {
+      throw "Desktop did not confirm a healthy main page for $version"
+    }
+    Start-Sleep -Milliseconds 200
   }
   $child = Get-Process -Id $report[0]
   if ($child.Path -ne "$dest\node\node.exe") { throw 'Unexpected Node executable' }
@@ -136,6 +152,11 @@ function Test-Launch([int]$n, [bool]$before, [bool]$after) {
   $app.Refresh()
   if (!$app.CloseMainWindow() -or !$app.WaitForExit(30000) -or $app.ExitCode -ne 0) {
     throw 'Desktop failed to exit normally'
+  }
+  # Confirm this process reported readiness even on a repeat launch.
+  $app.WaitForExit()
+  if (!(Select-String -Quiet -LiteralPath $err -SimpleMatch $ready)) {
+    throw 'This launch did not report main page readiness'
   }
   $deadline = (Get-Date).AddSeconds(15)
   do {

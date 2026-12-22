@@ -66,16 +66,26 @@ def main():
         run("/usr/bin/codesign", "--sign", "-", dmg)
         run("/usr/bin/codesign", "--verify", dmg)
         test = "updates::auto::apply::macos_qualification::bundles"
+        prior = root / "prior.dmg"
+        mount = root / "work/mnt"
+        mount.mkdir(parents=True)
+        run("/usr/bin/hdiutil", "create", "-quiet", "-srcfolder", root / "1.0.7",
+            "-format", "UDZO", "-volname", "Desktop prior", prior)
+        run("/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen",
+            "-mountpoint", mount, prior)
+        device = mount.stat().st_dev
         try:
             result = run(exe, "--ignored", "--exact", test, "--nocapture",
                          env={**os.environ, "HOME": tmp}, text=True, stdout=subprocess.PIPE)
             print(result.stdout, flush=True)
             if "test result: ok. 1 passed;" not in result.stdout:
                 sys.exit("The native bundle test did not run.")
+            if mount.stat().st_dev != device or list(mount.parent.glob("mount-*")):
+                sys.exit("Desktop disturbed an older image or left its own mountpoint behind.")
+            print("The earlier image stayed mounted throughout both refused installs.")
         finally:
-            mount = root / "work/mnt"
-            if os.path.ismount(mount):
-                run("/usr/bin/hdiutil", "detach", "-force", mount)
+            if mount.exists() and mount.stat().st_dev == device and device != mount.parent.stat().st_dev:
+                run("/usr/bin/hdiutil", "detach", mount)
 
 
 if __name__ == "__main__":

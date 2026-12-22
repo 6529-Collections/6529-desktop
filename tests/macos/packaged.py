@@ -41,7 +41,7 @@ const step = name => fetch('/qualification-' + name, {method: 'POST'});
   fetch('/qualification', {method: 'POST', body: JSON.stringify(state)}));
 """
 HANDLER = """
-    if (req.url === '/' || ['/qualification-page', '/qualification-info', '/qualification-settings'].includes(req.url)) {
+    if (['/', '/favicon.svg', '/qualification-page', '/qualification-info', '/qualification-settings'].includes(req.url)) {
       fs.appendFileSync(REPORT_FILE + '.steps', req.url + ' ');
       if (req.method === 'POST') return res.writeHead(204).end();
     }
@@ -50,7 +50,7 @@ HANDLER = """
       req.on('data', chunk => { body += chunk; });
       req.on('end', () => {
         const output = REPORT_FILE;
-        fs.writeFileSync(output + '.tmp', JSON.stringify([process.pid, JSON.parse(body)]));
+        fs.writeFileSync(output + '.tmp', JSON.stringify([process.pid, JSON.parse(body), process.execPath, process.ppid]));
         fs.renameSync(output + '.tmp', output);
         res.writeHead(204).end();
       });
@@ -113,7 +113,11 @@ def diagnostics(trace, result):
     if log.is_file():
         raw += log.read_text(errors="replace")
     stages = re.findall(r"startup: [a-z ]+\+\d+ ms", raw)
-    codes = ("web server stopped", "the main window did not open", "the web server exited",
+    codes = ("web server failed", "cannot bind local port", "no resource directory for the web bundle",
+             "the web bundle is missing", "the web bundle has no", "must be a file inside",
+             "web bundle directory", "starting ", "READY4 refused", "READY refused", "fake web:",
+             "EADDRINUSE", "MODULE_NOT_FOUND", "SyntaxError", "the web server has stopped",
+             "web server stopped", "the main window did not open", "the web server exited",
              "the web server did not answer", "bundled Node runtime is missing", "in-memory credential store",
              "could not start", "native auth: API endpoint", "native auth: no API endpoint", "panicked",
              "main page could not open", "fake web listening", "Permission denied", "engine:")
@@ -152,7 +156,9 @@ def launch(live, number, before, after):
                     diagnostics(trace, result)
                     sys.exit(f"No response from WKWebView in {version}. Exit code {process.poll()}.")
                 time.sleep(0.1)
-            pid, state = json.loads(result.read_text())
+            pid, state, binary, parent = json.loads(result.read_text())
+            if parent != process.pid or not Path(binary).samefile(live / "Contents/Resources/node/bin/node"):
+                sys.exit("Desktop did not start its bundled Node executable.")
             arch = "arm64" if os.uname().machine == "arm64" else "x64"
             expected = [version, "tauri", "local", "darwin", arch, "localcore6529", True,
                         version, None if number == 1 else "synthetic", before, before, after, after]
@@ -189,7 +195,11 @@ def main(runtime):
     if (Path.home() / "Library/Application Support" / IDENTIFIER).exists():
         sys.exit("The qualification profile already exists.")
     with tempfile.TemporaryDirectory(prefix="desktop-") as tmp:
-        root = Path(tmp)
+        # Tauri rejects resource discovery through a symlink. Temporary
+        # folders on macOS can start with /var, a link to /private/var.
+        root = Path(tmp).resolve(strict=True)
+        if root != Path(tmp):
+            print("Resolved the temporary folder before launching the app.", flush=True)
         site = sample_site(root)
         live = root / "Applications Ω" / (NAME + ".app")
         live.parent.mkdir()

@@ -31,3 +31,25 @@ the sample site. They use WebKitGTK and media libraries from the test
 machine. The [Linux packaging tests](../../packaging/linux/test-appimage.sh)
 check the bundled libraries separately. A release still needs checks with
 the website, Core, signing inputs and package built for distribution.
+
+## Wayland on a disposable machine
+
+Use a separate test VM without a network adapter. Start one Wayland
+compositor and a session bus for a regular test user. Copy the controller
+and the four test images, digests and signed lists from the test build
+into that VM. Keep the files inside the test VM. Use a fresh folder for each run.
+
+Run this from the folder containing the controller and the releases folder.
+The test user needs Python 3.10 or later, GTK 3, WebKitGTK 4.1, desktop
+utilities and FUSE for the mounted test.
+
+```sh
+work=$(mktemp -d)
+env -i HOME="$work" TMPDIR="$work" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+  python3 -IBu drive.py fuse "$PWD/releases" --wayland
+```
+
+Use `extract` for the other launch mode. To run a subset, add scenario names
+such as `signal migration` after `--wayland`. Wayland tests send SIGTERM to
+the verified process. They do not test closing a window through a window
+manager. The usual Linux workflow still exercises that path on X11.

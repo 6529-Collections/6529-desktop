@@ -39,6 +39,14 @@ pub trait Apply: Send + Sync {
   fn verify_source(&self, _plan: &super::policy::Plan) -> Result<(), String> {
     Ok(())
   }
+  /// These two probes only drive the page. Downloads, readiness events,
+  /// installation and recovery always check the files independently.
+  fn source_status(&self, plan: &super::policy::Plan) -> Result<(), String> {
+    self.verify_source(plan)
+  }
+  fn download_status(&self, path: &Path, ready: &super::machine::Ready) -> bool {
+    super::download::still_matches(path, ready.size, &ready.sha256)
+  }
   fn verify_running(&self, _running: &super::machine::Ready) -> Result<(), String> {
     Ok(())
   }
@@ -307,13 +315,6 @@ impl Apply for MacSwap {
 
   /// Older builds could leave the last working app under the incoming name.
   fn repair(&self) -> Result<(), String> {
-    let mnt = self.staging.join("mnt");
-    if mnt.is_dir() {
-      let _ = Self::run(
-        "/usr/bin/hdiutil",
-        &["detach".as_ref(), "-force".as_ref(), mnt.as_os_str()],
-      );
-    }
     let app = Self::installed()?;
     let incoming = self.incoming(&app);
     // A partial legacy copy never blocks a start or a new install. Its path
@@ -342,13 +343,24 @@ impl Apply for MacSwap {
     self.can_install()?;
     self.repair()?;
     let app = Self::installed()?;
-    let mnt = self.staging.join("mnt");
-    let _ = Self::run(
-      "/usr/bin/hdiutil",
-      &["detach".as_ref(), "-force".as_ref(), mnt.as_os_str()],
-    );
-    std::fs::create_dir_all(&mnt).map_err(|e| e.to_string())?;
-    Self::run(
+    // This scratch path never holds a running or recovery app, even after
+    // a crash. Older releases used the incoming path for both roles.
+    let new = self.holder(&app).join(".6529 Desktop copying.app");
+    if new.try_exists().map_err(|e| e.to_string())? {
+      std::fs::remove_dir_all(&new).map_err(|e| e.to_string())?;
+    }
+    // A previous attempt may have left another image mounted. Use a
+    // private directory and detach only the image mounted by this call.
+    let stamp = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .unwrap_or_default()
+      .as_nanos();
+    let mnt = self
+      .staging
+      .join(format!("mount-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&self.staging).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&mnt).map_err(|e| e.to_string())?;
+    if let Err(error) = Self::run(
       "/usr/bin/hdiutil",
       &[
         "attach".as_ref(),
@@ -359,20 +371,20 @@ impl Apply for MacSwap {
         mnt.as_os_str(),
         dmg.as_os_str(),
       ],
-    )?;
-    // This scratch path never holds a running or recovery app, even after
-    // a crash. Older releases used the incoming path for both roles.
-    let new = self.holder(&app).join(".6529 Desktop copying.app");
-    if new.try_exists().map_err(|e| e.to_string())? {
-      std::fs::remove_dir_all(&new).map_err(|e| e.to_string())?;
+    ) {
+      let _ = std::fs::remove_dir(&mnt);
+      return Err(error);
     }
     let copied = (|| {
       let inside = mnt.join(Self::APP);
       check_app(&inside, version)?;
       Self::run("/usr/bin/ditto", &[inside.as_os_str(), new.as_os_str()])
     })();
-    let _ = Self::run("/usr/bin/hdiutil", &["detach".as_ref(), mnt.as_os_str()]);
-    if let Err(e) = copied.and_then(|_| check_app(&new, version)) {
+    let detached = Self::run("/usr/bin/hdiutil", &["detach".as_ref(), mnt.as_os_str()]);
+    if detached.is_ok() {
+      let _ = std::fs::remove_dir(&mnt);
+    }
+    if let Err(e) = copied.and(detached).and_then(|_| check_app(&new, version)) {
       let _ = std::fs::remove_dir_all(&new);
       return Err(e);
     }

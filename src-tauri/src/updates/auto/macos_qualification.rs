@@ -50,7 +50,8 @@ fn bundles() {
   let mac = MacSwap {
     staging: root.join("work"),
   };
-  std::fs::create_dir(&mac.staging).unwrap();
+  let prior = mac.staging.join("mnt").join(MacSwap::APP);
+  assert_eq!(MacSwap::version_of(&prior).as_deref(), Some("1.0.7"));
   let dmg = root.join("test.dmg");
   let data = std::fs::read(&dmg).unwrap();
   let plan = Plan {
@@ -70,16 +71,15 @@ fn bundles() {
     .unwrap_err()
     .contains("signed release"));
   assert!(macos::dmg(&dmg).unwrap_err().contains("Developer ID"));
-  let error = mac
-    .install(&dmg, &plan, false, &mut || panic!("unexpected swap"))
-    .unwrap_err();
-  assert!(error.contains("codesign refuses"), "{error}");
-  assert_eq!(MacSwap::version_of(&driver).as_deref(), Some("1.0.0"));
-  assert!(!mac.previous(&driver).exists());
-  assert!(!mac.way_back_at_hand(None, "1.0.0", None));
-  let mount = mac.staging.join("mnt");
-  if mount.exists() {
-    std::fs::remove_dir(mount).unwrap();
+  for _ in 0..2 {
+    let error = mac
+      .install(&dmg, &plan, false, &mut || panic!("unexpected swap"))
+      .unwrap_err();
+    assert!(error.contains("codesign refuses"), "{error}");
+    assert_eq!(MacSwap::version_of(&driver).as_deref(), Some("1.0.0"));
+    assert!(!mac.previous(&driver).exists());
+    assert!(!mac.way_back_at_hand(None, "1.0.0", None));
+    assert_eq!(MacSwap::version_of(&prior).as_deref(), Some("1.0.7"));
   }
   println!("Desktop rejected the ad-hoc driver, disk image and mounted app.");
 

@@ -783,8 +783,10 @@ mod auto {
   /// that end with the app. The installer is started first and the quit
   /// follows 300 ms later only so the page gets this command's answer.
   fn quit_for_install(app: &AppHandle) {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     app.restart();
+    #[cfg(target_os = "linux")]
+    app.exit(tauri::RESTART_EXIT_CODE);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     app.exit(0);
   }

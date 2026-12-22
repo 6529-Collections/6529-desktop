@@ -12,11 +12,10 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
-
-from Xlib import display, X, protocol
 
 
 def version(n):
@@ -120,6 +119,9 @@ class Case:
             d = self.home / sub
             d.mkdir(parents=True, mode=0o700, exist_ok=True)
             self.env[key] = str(d)
+        if wayland:
+            # Only the disposable guest session owns the Wayland and bus sockets.
+            self.env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
         if mode == "extract":
             self.env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         else:
@@ -130,6 +132,9 @@ class Case:
         if name == "recovery":
             self.env["DESKTOP_REHEARSAL_FAIL_START"] = version(2)
         self.app = path / "Applications" / "Renamed \u0394 6529.AppImage"
+        # The type-2 FUSE runtime splits the two-byte Greek letter here.
+        if name in ("startup", "restart"):
+            self.app = self.app.with_name("6529 \u03a9 AppImage.AppImage")
         self.app.parent.mkdir()
         first = 0 if name == "migration" else 1
         self.marker = {"origin": version(first), "value": 6529}
@@ -155,7 +160,9 @@ class Case:
             if event == "error":
                 raise AssertionError(value)
 
-    def event(self, n, name, value=None, timeout=35):
+    def event(self, n, name, value=None, timeout=None):
+        if timeout is None:
+            timeout = 80 if wayland else 35
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             self.check()
@@ -208,7 +215,7 @@ class Case:
             marker = self.event(n, "ready")
             assert marker == self.marker == json.loads(self.store.read_text())["updater-test"]
             self.saved_store = self.saved_store or digest(self.store)
-        row = (self.home / "starts").read_text().splitlines()[-1]
+        row = (self.home / "starts").read_text(errors="surrogateescape").splitlines()[-1]
         pid, outer, inner, argc = row.split("\t")
         assert Path(outer) == self.app
         assert os.path.ismount(inner) == (mode == "fuse")
@@ -229,10 +236,11 @@ class Case:
         fd = os.pidfd_open(self.pid)
         try:
             assert Path(f"/proc/{self.pid}/exe").readlink() == self.host
-            if self.name == "signal":
+            if wayland or self.name == "signal":
                 signal.pidfd_send_signal(fd, signal.SIGTERM)
             else:
                 # Ask the actual GTK window to close, as a window manager would.
+                from Xlib import display, X, protocol
                 x = display.Display()
                 try:
                     pid_atom = x.intern_atom("_NET_WM_PID")
@@ -253,7 +261,7 @@ class Case:
                     x.close()
             poll = select.poll()
             poll.register(fd, select.POLLIN)
-            assert poll.poll(30000), "Desktop did not quit"
+            assert poll.poll(90000 if wayland else 30000), "Desktop did not quit"
         finally:
             os.close(fd)
         status = self.process.wait(timeout=30)
@@ -264,7 +272,8 @@ class Case:
         if not automatic:
             self.commands.put("download")
         target = version(self.feed)
-        self.event(n, "available", target, timeout=120 if automatic else 35)
+        deadline = (150 if wayland else 120) if automatic else None
+        self.event(n, "available", target, timeout=deadline)
         self.event(n, "downloaded", target)
         state = self.event(n, "state", "U8")
         assert state["canInstall"] and state["target"] == target
@@ -408,7 +417,7 @@ class Case:
         assert self.downloads == [2, 2]
 
     def restart(self):
-        self.launch(1, "localcore6529://navigate/lab")
+        self.launch(1, b"localcore6529://navigate/\xff", "localcore6529://navigate/lab")
         self.event(1, "navigate", "/lab")
         self.stage(1)
         self.commands.put("busy")
@@ -525,10 +534,28 @@ class Case:
         self.confirm(2, 1)
 
 
+@contextmanager
+def profile_directory():
+    directory = Path(tempfile.mkdtemp())
+    try:
+        yield directory
+    finally:
+        # After a restart the new AppImage runtime is not the original
+        # subprocess. Its FUSE mount can outlive the last GTK process.
+        if mode == "fuse":
+            tmp = directory / "home/.tmp"
+            limit = time.monotonic() + 15
+            while any(p.is_mount() for p in tmp.glob(".mount_*")):
+                if time.monotonic() >= limit:
+                    raise RuntimeError("Desktop left an AppImage mounted after shutdown")
+                time.sleep(0.1)
+        shutil.rmtree(directory)
+
+
 def rehearse(name):
     print(f"START {mode} {name}")
-    with tempfile.TemporaryDirectory() as directory, Server(("127.0.0.1", 42871), Handler) as server:
-        case = Case(name, Path(directory))
+    with profile_directory() as directory, Server(("127.0.0.1", 42871), Handler) as server:
+        case = Case(name, directory)
         server.case = case
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -544,7 +571,28 @@ def rehearse(name):
             raise
         finally:
             server.shutdown()
-        print(f"PASS {mode} {name}, downloads {case.downloads}")
+    print(f"PASS {mode} {name}, downloads {case.downloads}")
+
+
+def connect_wayland_guest():
+    """Use the regular test user's compositor in a disposable VM with no NIC."""
+    if os.getuid() == 0 or os.environ["HOME"] != os.environ["TMPDIR"]:
+        raise RuntimeError("Use a regular test user with HOME and TMPDIR set to the test directory")
+    if any((dev / "device").exists() for dev in Path("/sys/class/net").iterdir()):
+        raise RuntimeError("Run in a disposable guest without a network adapter")
+    runtime = Path("/run/user") / str(os.getuid())
+    bus = runtime / "bus"
+    for _ in range(140):
+        sockets = [p for p in runtime.glob("wayland-*") if p.is_socket()]
+        if len(sockets) == 1 and bus.is_socket():
+            os.environ.update(XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY=sockets[0].name,
+                              GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland",
+                              DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(bus),
+                              WEBKIT_DISABLE_DMABUF_RENDERER="1")
+            print("Wayland guest. Quit requests use SIGTERM.")
+            return
+        time.sleep(1)
+    raise RuntimeError("Expected one Wayland compositor and a session bus")
 
 
 if __name__ == "__main__":
@@ -554,6 +602,16 @@ if __name__ == "__main__":
     assert mode in ("fuse", "extract")
     releases = Path(sys.argv[2]).resolve()
     hashes = [digest(artifact(n)) for n in range(4)]
-    for scenario in ("startup", "signal", "readonly", "restart", "copies", "retry", "corrupt",
-                     "interruption", "withdrawn", "unsafe", "nohealth", "settings", "recovery", "migration"):
+    scenarios = ("startup", "signal", "readonly", "restart", "copies", "retry", "corrupt",
+                 "interruption", "withdrawn", "unsafe", "nohealth", "settings", "recovery", "migration")
+    wayland = sys.argv[3:4] == ["--wayland"]
+    if wayland:
+        selected = tuple(sys.argv[4:]) or scenarios
+        if not set(selected).issubset(scenarios):
+            raise SystemExit("Unknown Wayland test scenario")
+        connect_wayland_guest()
+        scenarios = selected
+    elif len(sys.argv) != 3:
+        raise SystemExit("Expected launch mode and releases directory")
+    for scenario in scenarios:
         rehearse(scenario)

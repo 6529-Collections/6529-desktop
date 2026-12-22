@@ -33,6 +33,65 @@ pub fn instance_identifier(identifier: &str, name: &str) -> Option<String> {
   valid.then(|| format!("{identifier}.{name}"))
 }
 
+/// The AppImage runtime takes six bytes of the filename for its FUSE
+/// mount. It can split a Unicode character even when the name is valid.
+/// Run before GTK and the deep-link plugin, which require UTF-8 arguments.
+#[cfg(target_os = "linux")]
+fn linux_prepare() -> Option<std::fs::File> {
+  use std::{env, fs, os::unix::process::CommandExt, path::Path, process};
+
+  if env::args_os().any(|arg| arg.to_str().is_none()) {
+    let mut args = env::args_os();
+    let name = args.next().filter(|a| a.to_str().is_some());
+    // Only re-execute this process's binary. Never use APPIMAGE or argv[0]
+    // to choose what runs. Ignore undecodable arguments without rewriting URLs.
+    let error = process::Command::new("/proc/self/exe")
+      .arg0(name.unwrap_or_else(|| "desktop-6529".into()))
+      .args(args.filter(|a| a.to_str().is_some()))
+      .exec();
+    eprintln!("[desktop] could not restart with UTF-8 arguments: {error}");
+    process::exit(1);
+  }
+
+  // Give GTK, GStreamer and our link handler a UTF-8 name for the same
+  // mounted directory. Keep its descriptor open until Desktop exits.
+  use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+  let raw = env::var_os("APPDIR").filter(|d| d.to_str().is_none())?;
+  let dir = Path::new(&raw);
+  if !dir.is_absolute()
+    || dir
+      .components()
+      .any(|c| c == std::path::Component::ParentDir)
+  {
+    return None;
+  }
+  let mount = fs::OpenOptions::new()
+    .read(true)
+    .custom_flags(libc::O_DIRECTORY)
+    .open(dir)
+    .ok()?;
+  let alias = format!("/proc/{}/fd/{}", process::id(), mount.as_raw_fd());
+  let root = fs::canonicalize(&alias).ok()?;
+  if root.parent().is_none() || env::current_exe().ok()? != root.join("usr/bin/desktop-6529") {
+    return None;
+  }
+  env::set_var("APPDIR", &alias);
+  // AppRun hooks set colon-separated paths. Keep the same prefix for
+  // the environment cleanup when opening an external browser.
+  for (key, value) in env::vars_os().filter(|(_, v)| v.to_str().is_none()) {
+    let paths = env::split_paths(&value).map(|p| match p.strip_prefix(dir) {
+      Ok(rest) => Path::new(&alias).join(rest),
+      Err(_) => p,
+    });
+    if let Ok(clean) = env::join_paths(paths) {
+      if clean != value {
+        env::set_var(key, clean);
+      }
+    }
+  }
+  Some(mount)
+}
+
 /// Linux: WebKitGTK's DMABUF renderer shows a blank window with
 /// NVIDIA's proprietary driver on many setups (a known WebKitGTK/Tauri
 /// issue). With that driver loaded, turn the renderer off unless the person
@@ -81,6 +140,8 @@ fn linux_webkit_env() {
 /// Starts 6529 Desktop. Blocks until the app exits.
 pub fn run() {
   #[cfg(target_os = "linux")]
+  let _mount = linux_prepare();
+  #[cfg(target_os = "linux")]
   linux_webkit_env();
   web_server::mark_process_start();
   let mut context = tauri::generate_context!();
@@ -97,10 +158,6 @@ pub fn run() {
     .plugin(deeplink::single_instance_plugin(
       &context.config().identifier,
     ));
-  // Tauri reuses its managed arguments on restart. The first launch reads
-  // its links directly from the OS in deeplink::setup.
-  #[cfg(all(target_os = "linux", feature = "auto-install"))]
-  let builder = builder.manage(deeplink::restart_environment(tauri::Env::default()));
   // wallet-forwarding (review F6): on macOS the deep-link plugin re-emits
   // every opened URL as the app-wide event `deep-link://new-url`, which any
   // page listener receives (wallet return links included). There the host
@@ -196,7 +253,7 @@ pub fn run() {
 
   // The one shutdown path: a normal quit, `app.exit` (signals.rs) and the
   // last window closing all end here.
-  app.run(|app, event| {
+  let on_event = |app: &tauri::AppHandle, event| {
     // macOS: links opened while running or at launch. Handled here, before
     // any window could see them (see the plugin note above).
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -209,7 +266,31 @@ pub fn run() {
       web_server::shutdown(app);
       bridge::updater::on_exit(app);
     }
-  });
+  };
+  #[cfg(not(all(target_os = "linux", feature = "auto-install")))]
+  app.run(on_event);
+  #[cfg(all(target_os = "linux", feature = "auto-install"))]
+  {
+    let code = app.run_return(on_event);
+    if code != tauri::RESTART_EXIT_CODE {
+      std::process::exit(code);
+    }
+    // Tauri's default restart carries the old AppImage's search paths
+    // into the next process. Start the installed image with the same
+    // cleanup we use when opening a browser, after Tauri has shut down.
+    let args = deeplink::restart_environment(tauri::Env::default()).args_os;
+    let restart = updates::auto::linux::running().and_then(|image| {
+      bridge::external::host_command(image)
+        .args(args.into_iter().skip(1))
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+    });
+    if let Err(error) = restart {
+      eprintln!("[desktop] could not restart the installed AppImage: {error}");
+      std::process::exit(1);
+    }
+  }
 }
 
 /// Returns the main window, if it exists.

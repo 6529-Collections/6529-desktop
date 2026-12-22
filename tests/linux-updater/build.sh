@@ -48,6 +48,12 @@ cat > "$app/AppRun" <<'RUN'
 #!/bin/sh
 set -eu
 printf '%s\t%s\t%s\t%s\n' "$$" "$APPIMAGE" "$APPDIR" "$#" >> "$HOME/starts"
+# Emulate a linuxdeploy hook. A restart must keep the host paths and
+# drop the previous image's paths before this script runs again.
+if [ -n "${DESKTOP_TEST_SEARCH:-}" ]; then
+  [ "$DESKTOP_TEST_SEARCH" = "/kept/start:/kept/end" ] || exit 71
+fi
+export DESKTOP_TEST_SEARCH="/kept/start:$APPDIR//usr/lib:/kept/end"
 exec "$APPDIR/usr/bin/desktop-6529" "$@"
 RUN
 chmod 755 "$app/AppRun"

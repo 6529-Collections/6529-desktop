@@ -493,9 +493,23 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
   );
 
   let mut cmd = Command::new(&paths.node);
+  cmd.current_dir(&paths.web_dir);
+  #[cfg(target_os = "linux")]
+  let mut paths = paths;
+  #[cfg(target_os = "linux")]
+  if paths.entry.to_str().is_none() {
+    // Node decodes argv as UTF-8. Resolve the checked bundle through the
+    // child's working directory and keep Node from expanding that link to
+    // the original byte path when it loads server.js and its dependencies.
+    use std::os::unix::process::CommandExt;
+    cmd
+      .arg0("node")
+      .args(["--preserve-symlinks", "--preserve-symlinks-main"]);
+    paths.web_dir = PathBuf::from("/proc/self/cwd");
+    paths.entry = paths.web_dir.join(ENTRY_FILE);
+  }
   cmd
     .arg(&paths.entry)
-    .current_dir(&paths.web_dir)
     // The lifeline: the host keeps the write end (in `Child::stdin`) open for
     // as long as it lives and never writes to it.
     .stdin(Stdio::piped())

@@ -2652,11 +2652,14 @@ fn appimage_installs_then_requires_the_main_page_or_a_permitted_rollback() {
     let download = u.on_list(&list, NOW, true, &mut zero_rng, &mut |_, _| {});
     assert!(matches!(download, Outcome::Ready(_)), "{download:?}");
     if case == "changed" {
+      let status = || u.facts(Some(&list), Some(Ok(())), Some(NOW), None, NOW);
+      assert!(status().cannot_install.is_none());
       std::fs::write(
         &path,
         b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0other",
       )
       .unwrap();
+      assert!(status().cannot_install.is_some());
       assert!(u.install(&list, NOW, true).is_err());
       assert_eq!(
         std::fs::read(&path).unwrap(),

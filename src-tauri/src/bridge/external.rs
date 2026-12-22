@@ -349,7 +349,7 @@ fn host_env(cmd: &mut Command, appdir: &str) {
 /// A command for a program outside the AppImage (desktop tools such as
 /// `xdg-mime`): without the image's environment when running from one.
 #[cfg(target_os = "linux")]
-pub(crate) fn host_command(program: &str) -> Command {
+pub(crate) fn host_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
   let mut cmd = Command::new(program);
   if let Some(appdir) = appimage_dir() {
     host_env(&mut cmd, &appdir);

@@ -346,6 +346,10 @@ impl Updater<'_> {
   /// Check the installed AppImage or saved Windows installer before offering a restart.
   fn verify_recovery(&self, plan: &Plan, s: &State) -> Result<(), String> {
     self.apply.verify_source(plan)?;
+    self.recovery_records(plan, s)
+  }
+
+  fn recovery_records(&self, plan: &Plan, s: &State) -> Result<(), String> {
     if self.platform == Some(Platform::LinuxX64)
       && !matches!((&plan.from_file, &s.way_back), (Some(f), Some(w)) if w.is(&plan.from, f))
     {
@@ -813,16 +817,20 @@ impl Updater<'_> {
           let Some(r) = s.ready.as_ref() else {
             // Progress events must not hash the whole installed image for every chunk.
             if f.downloading.is_none() {
-              return self.apply.verify_source(&p).err();
+              return self.apply.source_status(&p).err();
             }
             return None;
           };
           if !r.is(&p.version, &p.file)
-            || !still_matches(&self.staging().join(&r.name), r.size, &r.sha256)
+            || !self.apply.download_status(&self.staging().join(&r.name), r)
           {
             return Some("The downloaded update needs to be checked again".into());
           }
-          self.verify_recovery(&p, &s).err()
+          self
+            .apply
+            .source_status(&p)
+            .and_then(|_| self.recovery_records(&p, &s))
+            .err()
         });
     }
     f
