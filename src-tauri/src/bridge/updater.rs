@@ -169,10 +169,10 @@ pub fn updater_set_busy(busy: bool, reason: Option<String>) -> Result<(), String
 #[cfg(feature = "auto-install")]
 pub use auto::*;
 
-/// Start-up work for this module. Called once from `bridge::setup`.
+/// Start scheduled checks only when the regular bridge starts.
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   #[cfg(feature = "auto-install")]
-  auto::setup(app);
+  auto::schedule(app.clone());
   #[cfg(not(feature = "auto-install"))]
   let _ = app;
   Ok(())
@@ -647,7 +647,7 @@ mod auto {
   /// the validator fetches nothing then). A download due before the next
   /// check wakes the schedule at its time (an urgent release downloads
   /// within 30 minutes, not at the next hourly check).
-  fn schedule(app: AppHandle) {
+  pub(super) fn schedule(app: AppHandle) {
     std::thread::Builder::new()
       .name("updates".into())
       .spawn(move || {
@@ -683,7 +683,9 @@ mod auto {
       .ok();
   }
 
-  pub fn setup(app: &AppHandle) {
+  /// Run before opening profiles, accepting wallet requests or starting
+  /// services. Only a successful rollback hands startup to another release.
+  pub(crate) fn recover(app: &AppHandle) -> bool {
     app.manage(Rt::default());
     #[cfg(feature = "rehearsal")]
     log(app, crate::updates::REHEARSAL_MARK);
@@ -702,28 +704,41 @@ mod auto {
       );
       std::process::exit(3);
     }
+    finish_recovery(&app.state::<Rt>().work, started, |line| log(app, line))
+  }
+
+  fn finish_recovery(
+    work: &Mutex<Work>,
+    started: Option<Result<bool, String>>,
+    log: impl Fn(&str),
+  ) -> bool {
     match started {
       Some(Ok(true)) => {
-        log(app, "the new release did not run properly: going back");
-        // Nothing else has started yet (bridge::setup runs before the web
-        // server, the window and the engine): on Windows quit now, so the
-        // installer of the release before does not wait behind a window
-        // and a Node server that are about to start.
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        std::process::exit(0);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-          let app2 = app.clone();
-          std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            quit_for_install(&app2);
-          });
-        }
+        work.lock().unwrap_or_else(|p| p.into_inner()).restarting = true;
+        log("the new release did not run properly: going back");
+        true
       }
-      Some(Err(e)) => log(app, &format!("going back failed: {e}")),
-      _ => {}
+      Some(Err(e)) => {
+        log(&format!("going back failed: {e}"));
+        false
+      }
+      _ => false,
     }
-    schedule(app.clone());
+  }
+
+  #[test]
+  fn only_a_successful_rollback_blocks_new_work_at_startup() {
+    for (started, restored) in [
+      (None, false),
+      (Some(Ok(false)), false),
+      (Some(Err("could not restore".into())), false),
+      (Some(Ok(true)), true),
+    ] {
+      let work = Arc::new(Mutex::new(Work::default()));
+      assert_eq!(finish_recovery(&work, started, |_| {}), restored);
+      assert_eq!(WalletCall::begin(&work).is_none(), restored);
+      assert_eq!(work.lock().unwrap().can_restart(true).is_err(), restored);
+    }
   }
 
   pub fn web_ready(app: &AppHandle, generation: u64) {

@@ -1,5 +1,5 @@
 // The ignored test runs from an ad-hoc app that tests/macos/updater.py builds.
-use super::{checked_swap, mac_rename, Apply, MacSwap};
+use super::{checked_swap, mac_rename, Apply, MacSwap, PREVIOUS};
 use crate::updates::auto::{
   osverify::macos,
   policy::{Back, Plan},
@@ -77,7 +77,7 @@ fn bundles() {
       .unwrap_err();
     assert!(error.contains("codesign refuses"), "{error}");
     assert_eq!(MacSwap::version_of(&driver).as_deref(), Some("1.0.0"));
-    assert!(!mac.previous(&driver).exists());
+    assert!(!mac.holder(&driver).join(PREVIOUS).exists());
     assert!(!mac.way_back_at_hand(None, "1.0.0", None));
     assert_eq!(MacSwap::version_of(&prior).as_deref(), Some("1.0.7"));
   }
@@ -90,6 +90,24 @@ fn bundles() {
   let exchange = |slot: &Path, new: &str, old: &str| {
     checked_swap(&live, slot, new, old, mac_rename::exchange, check)
   };
+  // Reproduce the layout after a change of owner without changing user IDs.
+  // The new app prefers private storage, which holds an unrelated copy.
+  let sibling = live.with_file_name(PREVIOUS);
+  let private = mac.staging.join("apps").join(PREVIOUS);
+  std::fs::rename(app("1.0.1"), &sibling).unwrap();
+  exchange(&sibling, "1.0.1", "1.0.0").unwrap();
+  assert_eq!(mac.holder(&live).join(PREVIOUS), private);
+  assert_eq!(mac.recovery(&live, "1.0.0", check).unwrap(), sibling);
+  std::fs::rename(app("1.0.4"), &private).unwrap();
+  assert!(mac.recovery(&live, "1.0.0", macos::check_app).is_err());
+  let recovery = mac.recovery(&live, "1.0.0", check).unwrap();
+  assert_eq!(recovery, sibling);
+  exchange(&recovery, "1.0.0", "1.0.1").unwrap();
+  probe(&live, "1.0.0", true).unwrap();
+  probe(&private, "1.0.4", true).unwrap();
+  std::fs::rename(sibling, app("1.0.1")).unwrap();
+  std::fs::rename(private, app("1.0.4")).unwrap();
+  println!("Recovered the sibling app and kept the unrelated private copy.");
   let mut current = "1.0.0";
   for next in ["1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.7"] {
     let slot = app(next);

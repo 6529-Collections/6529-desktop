@@ -39,6 +39,7 @@ display, bus and network namespace and uses the same four images.
   One checks a delayed start. The other checks rollback after three crashes.
 - `interrupted_rollback` fails three starts of .2, lets Desktop exchange the
   files and then stops the restored .1 twice before its page is ready.
+  The failed release must hand off before account setup or the main window.
   Desktop must retain both files and withhold rollback confirmation until
   .1 passes its health check. The test then checks the upgrade to .3.
   These scenarios do not simulate a power cut.

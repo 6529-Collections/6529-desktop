@@ -347,6 +347,14 @@ class Case:
         self.fail_update()
         self.complete_rollback()
 
+    def check_recovery_only(self):
+        # The restored host rotates the failed release's log before setup.
+        prior = self.data / "logs/web-server.previous.log"
+        log = prior.read_text(errors="replace")
+        assert "updates: the new release did not run properly: going back" in log
+        assert "native auth:" not in log and "startup: main window shown" not in log
+        assert not [event for v, event, _ in self.events if v == version(2)]
+
     def interrupted_rollback(self):
         self.fail_update()
         self.previous(1)
@@ -386,6 +394,7 @@ class Case:
                 os.close(fd)
         log = self.data / "logs/web-server.log"
         assert "DESKTOP_REHEARSAL_FAIL_START" in log.read_text(errors="replace")
+        self.check_recovery_only()
         self.check_interrupted_rollback(1)
 
         # A second failed .1 start must never swap .2 back into place.
@@ -410,6 +419,10 @@ class Case:
     def complete_rollback(self, *, restored=False):
         self.previous(2 if restored else 1)
         self.launch(1)
+        if not restored:
+            self.check_recovery_only()
+        current = (self.data / "logs/web-server.log").read_text(errors="replace")
+        assert "native auth:" in current and "startup: main window shown" in current
         self.event(1, "state", "U9")
         self.previous(2)
         self.quit()

@@ -38,12 +38,17 @@ release. The main page must load and the website must register its
 navigation controls. A clean quit after that point or two minutes on the
 working page complete the check.
 
+When a rollback succeeds, the failed version hands control to the saved
+copy before opening the wallet, website or engine.
 The restored version runs its own check. On Windows and macOS,
 `0.1.0-rc.10` records the rollback as soon as it starts.
 
 If a Mac reports an error during the exchange, quit and reopen Desktop.
 Desktop keeps the saved app and checks which version opens before it
-confirms the update or retries the installation.
+confirms the update or retries the installation. If a different account
+installed the app, Desktop checks both its private folder and the folder
+beside the app. If neither saved copy verifies or both match, keep the
+files and reinstall a verified release manually.
 
 ## Which builds install updates
 

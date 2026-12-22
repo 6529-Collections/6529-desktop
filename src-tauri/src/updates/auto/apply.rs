@@ -27,7 +27,7 @@
 //   it can't write: the user is told to move it to Applications.
 
 use std::path::Path;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use std::path::PathBuf;
 
 /// A verified list supplies both files for an AppImage exchange.
@@ -205,6 +205,57 @@ mod mac_rename {
   }
 }
 
+#[cfg(any(target_os = "macos", test))]
+const PREVIOUS: &str = ".6529 Desktop previous.app";
+
+/// A replacement can have a different owner. The current app's owner
+/// cannot tell us where its predecessor was saved.
+#[cfg(any(target_os = "macos", test))]
+fn recovery_slot(
+  app: &Path,
+  private: &Path,
+  version: &str,
+  mut verified: impl FnMut(&Path, &str) -> bool,
+) -> Result<PathBuf, String> {
+  let sibling = app.with_file_name(PREVIOUS);
+  let private = private.join(PREVIOUS);
+  if app == sibling || app == private {
+    return Err("Open the installed copy of Desktop.".into());
+  }
+  match (
+    verified(&private, version),
+    sibling != private && verified(&sibling, version),
+  ) {
+    (true, false) => Ok(private),
+    (false, true) => Ok(sibling),
+    (false, false) => Err(format!(
+      "Could not verify a saved copy of Desktop {version}."
+    )),
+    (true, true) => Err(format!(
+      "Two saved copies match Desktop {version}. Reinstall Desktop manually."
+    )),
+  }
+}
+
+#[test]
+fn a_mac_update_can_change_owners_without_losing_the_previous_app() {
+  let live = Path::new("Applications/6529 Desktop.app");
+  let apps = Path::new("work/apps");
+  let sibling = live.with_file_name(PREVIOUS);
+  let private = apps.join(PREVIOUS);
+  let find = |saved: &Path, other: &str| {
+    recovery_slot(live, apps, "1.0.0", |path, expected| {
+      let got = if path == saved { "1.0.0" } else { other };
+      got == expected
+    })
+  };
+  assert_eq!(find(&sibling, "0.9.0").unwrap(), sibling);
+  assert_eq!(find(&private, "0.9.0").unwrap(), private);
+  assert!(find(&sibling, "1.0.0").is_err());
+  assert!(recovery_slot(live, apps, "1.0.0", |_, _| false).is_err());
+  assert!(recovery_slot(&sibling, apps, "1.0.0", |_, _| true).is_err());
+}
+
 #[cfg(target_os = "macos")]
 impl MacSwap {
   const APP: &'static str = "6529 Desktop.app";
@@ -251,14 +302,18 @@ impl MacSwap {
     }
   }
 
-  /// The release before, kept for the way back.
-  fn previous(&self, app: &Path) -> PathBuf {
-    self.holder(app).join(".6529 Desktop previous.app")
-  }
-
-  /// The new app while it is copied and checked.
-  fn incoming(&self, app: &Path) -> PathBuf {
-    self.holder(app).join(".6529 Desktop update.app")
+  fn recovery(
+    &self,
+    app: &Path,
+    version: &str,
+    check: impl Fn(&Path, &str) -> Result<(), String>,
+  ) -> Result<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
+    let volume = std::fs::metadata(app).map_err(|e| e.to_string())?.dev();
+    recovery_slot(app, &self.staging.join("apps"), version, |p, expected| {
+      std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.dev() == volume)
+        && check(p, expected).is_ok()
+    })
   }
 
   /// An app's CFBundleShortVersionString.
@@ -330,16 +385,18 @@ impl Apply for MacSwap {
 
   /// Older builds could leave the last working app under the incoming name.
   fn repair(&self) -> Result<(), String> {
+    use super::osverify::macos::check_app;
     let app = Self::installed()?;
-    let incoming = self.incoming(&app);
-    // A partial legacy copy never blocks a start or a new install. Its path
-    // is retired. Keep it untouched if we cannot identify it or if the
-    // previous slot is already occupied.
-    let previous = self.previous(&app);
+    let holder = self.holder(&app);
+    let incoming = holder.join(".6529 Desktop update.app");
+    // A legacy copy must not replace an existing backup or create a
+    // second match for the same release in the other folder.
+    let previous = holder.join(PREVIOUS);
     if incoming.try_exists().map_err(|e| e.to_string())?
       && !previous.try_exists().map_err(|e| e.to_string())?
-      && Self::version_of(&incoming)
-        .is_some_and(|v| super::osverify::macos::check_app(&incoming, &v).is_ok())
+      && Self::version_of(&incoming).is_some_and(|v| {
+        check_app(&incoming, &v).is_ok() && self.recovery(&app, &v, check_app).is_err()
+      })
     {
       std::fs::rename(&incoming, &previous).map_err(|e| e.to_string())?;
     }
@@ -360,7 +417,8 @@ impl Apply for MacSwap {
     let app = Self::installed()?;
     // This scratch path never holds a running or recovery app, even after
     // a crash. Older releases used the incoming path for both roles.
-    let new = self.holder(&app).join(".6529 Desktop copying.app");
+    let holder = self.holder(&app);
+    let new = holder.join(".6529 Desktop copying.app");
     if new.try_exists().map_err(|e| e.to_string())? {
       std::fs::remove_dir_all(&new).map_err(|e| e.to_string())?;
     }
@@ -410,7 +468,7 @@ impl Apply for MacSwap {
       let _ = std::fs::remove_dir_all(&new);
       return Err("Desktop paused the update".into());
     }
-    let prev = self.previous(&app);
+    let prev = holder.join(PREVIOUS);
     if prev.try_exists().map_err(|e| e.to_string())? {
       std::fs::remove_dir_all(&prev).map_err(|e| e.to_string())?;
     }
@@ -433,7 +491,7 @@ impl Apply for MacSwap {
   ) -> Result<(), String> {
     use super::osverify::macos::check_app;
     let app = Self::installed()?;
-    let prev = self.previous(&app);
+    let prev = self.recovery(&app, version, check_app)?;
     let old = Self::version_of(&app).ok_or("Could not read the installed version")?;
     checked_swap(&app, &prev, version, &old, mac_rename::exchange, check_app)?;
     let _ = std::fs::remove_dir_all(&prev);
@@ -447,8 +505,8 @@ impl Apply for MacSwap {
     _files: Option<Pair<'_>>,
   ) -> bool {
     Self::installed()
-      .map(|app| self.previous(&app))
-      .is_ok_and(|p| super::osverify::macos::check_app(&p, version).is_ok())
+      .and_then(|app| self.recovery(&app, version, super::osverify::macos::check_app))
+      .is_ok()
   }
 }
 

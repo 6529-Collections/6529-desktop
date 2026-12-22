@@ -2788,13 +2788,14 @@ fn a_busy_reason_is_one_plain_short_line() {
 }
 
 /// The start order the probation depends on (lib.rs, web_server.rs): the
-/// updater's start-up work (probation, going back, rehearsal hooks) runs in
-/// bridge::setup before the web server, the window and the engine start,
+/// updater checks for rollback before starting the bridge and wallet,
+/// then the web server, window and engine can start,
 /// and the health watch waits for the page.
 #[test]
 fn the_updater_runs_before_node_and_the_window_and_sees_readiness() {
   let lib = include_str!("../../lib.rs");
   let at = |s: &str| lib.find(s).unwrap_or_else(|| panic!("lib.rs lost {s}"));
+  assert!(at("bridge::updater::recover(&handle)") < at("bridge::setup(&handle)"));
   assert!(at("bridge::setup(&handle)") < at("web_server::start_in_background("));
   assert!(at("bridge::setup(&handle)") < at("window::build_main_window("));
   assert!(at("bridge::setup(&handle)") < at("engine::setup(&handle)"));

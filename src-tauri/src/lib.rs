@@ -15,6 +15,10 @@ pub mod window_chrome;
 
 use tauri::{Manager, RunEvent};
 
+/// Only the process that handed startup back to the restored release.
+#[cfg(feature = "auto-install")]
+struct Restored;
+
 /// Debug builds only: `DESKTOP_INSTANCE=<name>` runs a private instance. The
 /// name is appended to the bundle identifier, so the app data dir (store,
 /// remembered port, profiles), the log dir, the WebView2 profile and the
@@ -226,6 +230,11 @@ pub fn run() {
       // First, before any child process starts: SIGTERM/SIGINT/SIGHUP quit
       // through RunEvent::Exit below.
       signals::listen(&handle);
+      #[cfg(feature = "auto-install")]
+      if bridge::updater::recover(&handle) {
+        handle.manage(Restored);
+        return Ok(());
+      }
       // deeplinks registers the single-instance and deep-link handlers
       // before anything else can open a window.
       deeplink::setup(&handle)?;
@@ -254,6 +263,21 @@ pub fn run() {
   // The one shutdown path: a normal quit, `app.exit` (signals.rs) and the
   // last window closing all end here.
   let on_event = |app: &tauri::AppHandle, event| {
+    // Setup precedes Ready. Let Tauri release its single-instance resources
+    // on exit, without handling links, recording health or installing again.
+    #[cfg(feature = "auto-install")]
+    if app.try_state::<Restored>().is_some() {
+      if matches!(event, RunEvent::Ready) {
+        #[cfg(target_os = "macos")]
+        app.request_restart();
+        #[cfg(target_os = "linux")]
+        app.exit(tauri::RESTART_EXIT_CODE);
+        // The Windows installer launches the previous release.
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        app.exit(0);
+      }
+      return;
+    }
     // macOS: links opened while running or at launch. Handled here, before
     // any window could see them (see the plugin note above).
     #[cfg(any(target_os = "macos", target_os = "ios"))]
