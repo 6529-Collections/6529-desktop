@@ -12,6 +12,7 @@ import time
 NAME = "6529 Desktop Qualification"
 IDENTIFIER = "io.6529.desktop.qualification"
 PREFIX = "0.0.900-rehearsal."
+RC10 = "f1e047764c9f5037f4c4f90a51c5043f51672cb5"
 
 # Only the sample site runs this probe. Its own Node server records what
 # the browser read from the native bridge and the PID of the bundled Node.
@@ -75,17 +76,34 @@ def sample_site(root):
     return site
 
 
+def previous_release(root):
+    tag = run("git", "rev-parse", "v0.1.0-rc.10^{commit}", text=True, capture_output=True).stdout.strip()
+    if tag != RC10:
+        sys.exit("The recorded Desktop RC10 commit does not match its tag.")
+    repo = root / "rc10"
+    repo.mkdir()
+    archive = root / "rc10.tar"
+    run("git", "archive", "--format=tar", "-o", archive, RC10)
+    run("tar", "-xf", archive, "-C", repo)
+    run("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=repo)
+    print(f"Building the first test app from Desktop RC10 at {RC10}.", flush=True)
+    return repo
+
+
 def package(root, runtime, site, number):
+    repo = previous_release(root) if number == 1 else Path.cwd()
+    target = Path("src-tauri/target").resolve()
     config = root / "tauri.qualification.json"
     config.write_text(json.dumps({
         "productName": NAME, "identifier": IDENTIFIER, "version": PREFIX + str(number),
         "bundle": {"active": True, "resources": {runtime: "node/bin/node", str(site): "web/server.js"}},
     }))
-    env = {**os.environ, "DESKTOP_UPDATE_CHANNEL": "test", "DESKTOP_BACKEND_TARGET": "test",
+    env = {**os.environ, "CARGO_TARGET_DIR": str(target),
+           "DESKTOP_UPDATE_CHANNEL": "test", "DESKTOP_BACKEND_TARGET": "test",
            "DESKTOP_UPDATE_FEED_URL": "http://127.0.0.1:1/releases.json"}
     run("node", "node_modules/@tauri-apps/cli/tauri.js", "build", "--debug", "--ci",
-        "--bundles", "app", "--features", "rehearsal", "--config", config, env=env, timeout=1800)
-    folder = Path("src-tauri/target/debug/bundle/macos")
+        "--bundles", "app", "--features", "rehearsal", "--config", config, cwd=repo, env=env, timeout=1800)
+    folder = target / "debug/bundle/macos"
     app = folder / (NAME + ".app")
     run("/usr/bin/codesign", "--force", "--sign", "-", app)
     dmg = root / f"{number}.dmg"
