@@ -41,6 +41,10 @@ working page complete the check.
 The restored version runs its own check. On Windows and macOS,
 `0.1.0-rc.10` records the rollback as soon as it starts.
 
+If a Mac reports an error during the exchange, quit and reopen Desktop.
+Desktop keeps the saved app and checks which version opens before it
+confirms the update or retries the installation.
+
 ## Which builds install updates
 
 | Build | Behavior |

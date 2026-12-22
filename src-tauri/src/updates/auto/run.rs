@@ -62,6 +62,10 @@ pub enum Outcome {
 }
 
 impl Updater<'_> {
+  fn mac_swap(&self) -> bool {
+    matches!(self.platform, Some(Platform::MacArm64 | Platform::MacX64))
+  }
+
   // A copy or a renamed AppImage can update independently. Neither may
   // finish probation or consume files belonging to the original path.
   fn scoped(&self, base: &Path) -> PathBuf {
@@ -389,6 +393,9 @@ impl Updater<'_> {
   ) -> Result<String, String> {
     let plan = self.plan(feed, now).map_err(|n| n.to_string())?;
     let s = self.load();
+    if self.mac_swap() && s.phase != Phase::Idle {
+      return Err("Reopen Desktop to finish checking the installed app.".into());
+    }
     let ready = s
       .ready
       .clone()
@@ -446,6 +453,7 @@ impl Updater<'_> {
       paused = check.err();
       paused.is_none()
     });
+    let permitted = policy_lock.is_some() && paused.is_none();
     drop(policy_lock);
     if let Some(why) = paused {
       self.edit(|s| {
@@ -456,6 +464,9 @@ impl Updater<'_> {
     }
     match result {
       Ok(()) => Ok(plan.version),
+      // The live bundle may have changed even if the reverse exchange
+      // failed. Keep Installing so quit cannot replace the recovery copy.
+      Err(e) if self.mac_swap() && permitted => Err(e),
       Err(e) => {
         // Undo can fail after an AppImage exchange. Keep the startup and
         // rollback records unless the original file is still in place.
@@ -597,7 +608,17 @@ impl Updater<'_> {
         None => false,
       };
     let was_going_back = matches!(s.phase, super::machine::Phase::GoingBack { .. });
+    let pending_swap = self.mac_swap()
+      && matches!(
+        s.phase,
+        Phase::Installing { .. } | Phase::GoingBack { watch: None, .. }
+      );
     let start = s.on_start_with(&self.running, now, at_hand, list_allows);
+    if pending_swap && s.phase == Phase::Idle {
+      // A failed exchange can return to idle only after checking the live
+      // app. A new or restored release gets this check after page startup.
+      self.apply.verify_bundle(&self.running)?;
+    }
     if s.phase == Phase::Idle && s.image.as_ref().is_some_and(|image| !image.retire) {
       // A failed or superseded exchange must never authorize later cleanup.
       s.image = None;
@@ -618,6 +639,9 @@ impl Updater<'_> {
         };
         match self.apply.go_back(installer, &to, linux_files) {
           Ok(()) => Ok(true),
+          // GoingBack is already on disk. Only the next launch can tell
+          // which app survived an error during the exchange or its undo.
+          Err(e) if self.mac_swap() => Err(e),
           Err(e) => {
             s.go_back_failed(now, &e);
             self.write(&s)?;
@@ -656,6 +680,12 @@ impl Updater<'_> {
     let mut s = self.load();
     if !self.same_installation(&s) || !s.healthy(&self.running, now, clean_quit) {
       return false;
+    }
+    if self.mac_swap() {
+      if let Err(e) = self.apply.verify_bundle(&self.running) {
+        (self.log)(&format!("Could not confirm the installed app ({e})"));
+        return false;
+      }
     }
     if let Some(image) = &s.image {
       let (current, _) = image.files();

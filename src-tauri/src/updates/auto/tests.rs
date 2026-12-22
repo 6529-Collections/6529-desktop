@@ -1250,9 +1250,17 @@ struct FakeApply {
   backs: Mutex<Vec<(Option<PathBuf>, String)>>,
   fail: bool,
   location_ok: bool,
+  mac_version: Option<&'static str>,
 }
 
 impl Apply for FakeApply {
+  fn verify_bundle(&self, version: &str) -> Result<(), String> {
+    if self.mac_version.is_some_and(|v| v != version) {
+      return Err("unexpected bundle version".into());
+    }
+    Ok(())
+  }
+
   fn can_install(&self) -> Result<(), String> {
     if self.location_ok {
       Ok(())
@@ -1267,6 +1275,7 @@ impl Apply for FakeApply {
     relaunch: bool,
     permitted: &mut dyn FnMut() -> bool,
   ) -> Result<(), String> {
+    self.verify_bundle(&plan.from)?;
     if !permitted() {
       return Err("paused".into());
     }
@@ -1293,6 +1302,9 @@ impl Apply for FakeApply {
       .lock()
       .unwrap()
       .push((installer.map(Path::to_path_buf), version.into()));
+    if self.fail {
+      return Err("could not reverse the exchange".into());
+    }
     Ok(())
   }
   fn way_back_at_hand(
@@ -1301,7 +1313,7 @@ impl Apply for FakeApply {
     _: &str,
     _files: Option<super::apply::Pair<'_>>,
   ) -> bool {
-    installer.is_some()
+    installer.is_some() || self.mac_version.is_some()
   }
 }
 
@@ -1659,6 +1671,144 @@ fn a_failed_probation_runs_the_kept_way_back() {
     Outcome::Nothing(_)
   ));
   let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_mac_install_error_counts_once_after_the_original_app_is_verified() {
+  let dir = temp("mac-retry");
+  let list = feed(vec![universal(NEXT), universal(RUNNING)]);
+  let old = failing_mac(RUNNING);
+  let new = failing_mac(NEXT);
+  let mut u = updater(&dir, &site_for(&list), &GOOD, &old);
+  u.platform = Some(Platform::MacArm64);
+  let plan = u.plan(&list, NOW).unwrap();
+  u.on_list(&list, NOW, true, &mut zero_rng, &mut |_, _| {});
+
+  // A refused reservation or a source mismatch cannot start the exchange.
+  assert!(u
+    .install_if(
+      &list,
+      NOW,
+      true,
+      || Ok((list.clone(), NOW)),
+      || Err("busy".into())
+    )
+    .is_err());
+  assert_eq!(u.load().phase, Phase::Idle);
+  assert!(u.load().tries.is_empty());
+  u.apply = &new;
+  assert_eq!(
+    u.install(&list, NOW, true).unwrap_err(),
+    "unexpected bundle version"
+  );
+  assert_eq!(u.load().phase, Phase::Idle);
+  assert_eq!(u.load().tries[0].count, 1);
+  assert!(new.installs.lock().unwrap().is_empty());
+
+  for attempt in 2..=MAX_TRIES {
+    u.apply = &old;
+    assert!(u.install(&list, NOW, false).is_err());
+    let pending = u.load();
+    assert!(matches!(pending.phase, Phase::Installing { .. }));
+    assert!(!pending.installs_by_itself(NOW));
+    assert!(u.install(&list, NOW, false).is_err());
+    assert_eq!(old.installs.lock().unwrap().len(), (attempt - 1) as usize);
+    u.apply = &new;
+    assert!(u.at_start(Some(&list), NOW).is_err());
+    assert_eq!(u.load(), pending);
+    u.apply = &old;
+    assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+    assert_eq!(u.load().tries[0].count, attempt);
+  }
+  let end = u.load();
+  assert!(end.is_refused(&plan));
+  assert!(end.ready.is_none());
+  assert!(!end.installs_by_itself(NOW));
+  std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn failing_mac(version: &'static str) -> FakeApply {
+  FakeApply {
+    mac_version: Some(version),
+    fail: true,
+    ..ok_apply()
+  }
+}
+
+#[test]
+fn mac_exchange_errors_leave_both_outcomes_to_the_next_launch() {
+  let list = feed(vec![universal(NEXT), universal(RUNNING)]);
+  let url = site_for(&list);
+  for outcome in ["installed", "restored", "recovery failed"] {
+    let dir = temp("mac-swap");
+    let old = failing_mac(RUNNING);
+    let new = failing_mac(NEXT);
+    let mut u = updater(&dir, &url, &GOOD, &old);
+    u.platform = Some(Platform::MacX64);
+    let plan = u.plan(&list, NOW).unwrap();
+    u.on_list(&list, NOW, true, &mut zero_rng, &mut |_, _| {});
+    let dmg = dir.join("local/update/download").join(&plan.file.name);
+    assert!(u.install(&list, NOW, true).is_err());
+    assert!(matches!(u.load().phase, Phase::Installing { .. }));
+    u.web_ready(NOW);
+    assert!(!u.healthy(NOW, true));
+    assert!(!u.load().installs_by_itself(NOW));
+    assert!(u.load().tries.is_empty());
+
+    u.running = NEXT.into();
+    assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+    assert!(matches!(u.load().phase, Phase::Watching { .. }));
+    u.web_ready(NOW);
+    assert!(
+      !u.healthy(NOW, true),
+      "the live bundle must match the process"
+    );
+    assert!(dmg.exists());
+    u.apply = &new;
+    if outcome == "installed" {
+      assert!(u.healthy(NOW, true));
+      assert_eq!(u.load().result.unwrap().word, "UPDATED");
+    } else {
+      for _ in 1..MAX_LAUNCHES {
+        assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+      }
+      assert!(u.at_start(Some(&list), NOW).is_err());
+      let pending = u.load();
+      assert!(matches!(
+        pending.phase,
+        Phase::GoingBack { watch: None, .. }
+      ));
+      assert!(pending.is_refused(&plan));
+      assert!(!pending.installs_by_itself(NOW));
+      u.web_ready(NOW);
+      assert!(!u.healthy(NOW, true));
+      assert!(dmg.exists());
+      if outcome == "restored" {
+        u.running = RUNNING.into();
+        assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+        assert!(!u.healthy(NOW, true));
+        u.web_ready(NOW);
+        assert!(!u.healthy(NOW, true));
+        assert!(dmg.exists());
+        u.apply = &old;
+        assert!(u.healthy(NOW, true));
+        assert_eq!(u.load().result.unwrap().word, "ROLLED_BACK");
+      } else {
+        u.apply = &old;
+        assert!(u.at_start(Some(&list), NOW).is_err());
+        assert_eq!(u.load(), pending);
+        u.apply = &new;
+        assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+        assert_eq!(u.load().result.unwrap().word, "FAILED");
+      }
+      assert_eq!(new.backs.lock().unwrap().len(), 1);
+      assert!(u.load().is_refused(&plan));
+    }
+    assert_eq!(u.load().result.unwrap().version, NEXT);
+    assert_eq!(u.load().phase, Phase::Idle);
+    assert!(!dmg.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+  }
 }
 
 #[test]

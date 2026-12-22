@@ -50,6 +50,10 @@ pub trait Apply: Send + Sync {
   fn verify_running(&self, _running: &super::machine::Ready) -> Result<(), String> {
     Ok(())
   }
+  /// A macOS exchange can leave either release at the installed path.
+  fn verify_bundle(&self, _version: &str) -> Result<(), String> {
+    Ok(())
+  }
   fn installation_id(&self) -> Option<String> {
     None
   }
@@ -206,9 +210,16 @@ impl MacSwap {
   const APP: &'static str = "6529 Desktop.app";
 
   fn installed() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    super::osverify::macos::bundle_of(&exe)
-      .ok_or_else(|| "this program is not inside an app".into())
+    // After an exchange the running executable can be in the recovery slot.
+    // Keep the path from startup until a new process takes over.
+    static APP: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    APP
+      .get_or_init(|| {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        super::osverify::macos::bundle_of(&exe)
+          .ok_or_else(|| "this program is not inside an app".into())
+      })
+      .clone()
   }
 
   /// Where the incoming and the kept copies live: the app's private
@@ -289,6 +300,10 @@ impl MacSwap {
 
 #[cfg(target_os = "macos")]
 impl Apply for MacSwap {
+  fn verify_bundle(&self, version: &str) -> Result<(), String> {
+    super::osverify::macos::check_app(&Self::installed()?, version)
+  }
+
   fn can_install(&self) -> Result<(), String> {
     let app = Self::installed()?;
     let s = app.to_string_lossy();
@@ -390,8 +405,7 @@ impl Apply for MacSwap {
     }
     // Put the checked replacement in the recovery slot before the exchange.
     // A crash after the swap leaves the old app at its permanent name.
-    let old = Self::version_of(&app).ok_or("Could not read the installed version")?;
-    check_app(&app, &old)?;
+    self.verify_bundle(&plan.from)?;
     if !permitted() {
       let _ = std::fs::remove_dir_all(&new);
       return Err("Desktop paused the update".into());
@@ -401,7 +415,14 @@ impl Apply for MacSwap {
       std::fs::remove_dir_all(&prev).map_err(|e| e.to_string())?;
     }
     std::fs::rename(&new, &prev).map_err(|e| e.to_string())?;
-    checked_swap(&app, &prev, version, &old, mac_rename::exchange, check_app)
+    checked_swap(
+      &app,
+      &prev,
+      version,
+      &plan.from,
+      mac_rename::exchange,
+      check_app,
+    )
   }
 
   fn go_back(

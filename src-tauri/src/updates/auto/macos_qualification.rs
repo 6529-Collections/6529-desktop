@@ -99,6 +99,33 @@ fn bundles() {
       probe(&live, current, true).unwrap();
       probe(&slot, next, false).unwrap();
       println!("The new app failed to start. Desktop restored {current}.");
+      // Let the first exchange take effect. Fail only the attempt to undo
+      // it, then use the saved bundle to recover.
+      let mut swaps = 0;
+      let error = checked_swap(
+        &live,
+        &slot,
+        next,
+        current,
+        |a, b| {
+          swaps += 1;
+          if swaps == 2 {
+            Err("fixture refused the reverse exchange".into())
+          } else {
+            mac_rename::exchange(a, b)
+          }
+        },
+        check,
+      )
+      .unwrap_err();
+      assert!(error.contains("fixture refused the reverse exchange"));
+      assert_eq!(swaps, 2);
+      probe(&live, next, false).unwrap();
+      probe(&slot, current, true).unwrap();
+      exchange(&slot, current, next).unwrap();
+      probe(&live, current, true).unwrap();
+      probe(&slot, next, false).unwrap();
+      println!("The saved app survived a failed reverse exchange.");
       continue;
     }
     result.unwrap();
