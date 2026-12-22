@@ -881,7 +881,10 @@ fn requests_share_one_fetch_per_interval_even_at_once() {
   let start = Instant::now();
   let clock = Mutex::new(start);
   let now = || *clock.lock().unwrap();
-  let check = || check_fetched(&dir, LOCAL.fetch(&url), &t, SAMPLE_FIRST, "stable", NOW);
+  let check = |previous: Option<&Verdict>| {
+    assert!(previous.is_none());
+    check_fetched(&dir, LOCAL.fetch(&url), &t, SAMPLE_FIRST, "stable", NOW)
+  };
   // Eight requests at once, then a reload loop: one fetch.
   std::thread::scope(|s| {
     for _ in 0..8 {
@@ -907,6 +910,167 @@ fn requests_share_one_fetch_per_interval_even_at_once() {
   let _ = checked(&gate, now, check);
   assert_eq!(hits.lock().unwrap().len(), 2);
   let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn gated_offer(
+  dir: &std::path::Path,
+  gate: &Mutex<Gate>,
+  at: Instant,
+  now: u64,
+) -> Result<Verdict, Error> {
+  let t = test_trust();
+  checked(
+    gate,
+    || at,
+    |previous| {
+      if let Some(previous) = previous {
+        return super::fetch::check_saved(dir, &t, SAMPLE_FIRST, "stable", now, previous);
+      }
+      let pair = signed(5, "2026-11-14T12:00:00Z");
+      check_fetched(dir, Ok(pair), &t, SAMPLE_FIRST, "stable", now)
+    },
+  )
+}
+
+#[test]
+fn cached_offer_expires_even_within_the_fetch_interval() {
+  let dir = temp_dir("gate-expiry");
+  let gate = Mutex::new(Gate::new());
+  let t = Instant::now();
+  let end = NOW + 30 * 86_400;
+  assert!(matches!(
+    gated_offer(&dir, &gate, t, end),
+    Ok(Verdict::Available { .. })
+  ));
+  let answer = gated_offer(&dir, &gate, t + Duration::from_secs(1), end + 1);
+  assert!(matches!(answer, Err(Error::Stale(_))), "{answer:?}");
+  assert_eq!(notice(&answer).event, ERROR);
+  let _ = std::fs::remove_dir_all(dir);
+}
+
+fn save_offer_list(dir: &std::path::Path, body: &str) {
+  let json = cosigned(body.as_bytes());
+  let sig = sign_with(&TEST_SECRET, DOMAIN, &json);
+  let other = Held::verify(&json, &sig, &test_trust()).unwrap();
+  store(dir, &other).unwrap();
+}
+
+#[test]
+fn concurrent_checks_reuse_one_successful_fetch() {
+  let dir = temp_dir("gate-shared");
+  let gate = Mutex::new(Gate::new());
+  let t = Instant::now();
+  let trust = test_trust();
+  let fetches = Mutex::new(0);
+  let check = |previous: Option<&Verdict>| {
+    if let Some(previous) = previous {
+      return super::fetch::check_saved(&dir, &trust, SAMPLE_FIRST, "stable", NOW, previous);
+    }
+    *fetches.lock().unwrap() += 1;
+    let pair = signed(5, "2026-11-14T12:00:00Z");
+    check_fetched(&dir, Ok(pair), &trust, SAMPLE_FIRST, "stable", NOW)
+  };
+  std::thread::scope(|s| {
+    for _ in 0..8 {
+      s.spawn(|| {
+        let answer = checked(&gate, || t, check);
+        assert!(matches!(answer, Ok(Verdict::Available { sequence: 5, .. })));
+      });
+    }
+  });
+  assert_eq!(*fetches.lock().unwrap(), 1);
+  let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cached_offer_refuses_a_changed_offer_with_the_same_sequence() {
+  let dir = temp_dir("gate-same");
+  let gate = Mutex::new(Gate::new());
+  let t = Instant::now();
+  assert!(matches!(
+    gated_offer(&dir, &gate, t, NOW),
+    Ok(Verdict::Available { .. })
+  ));
+  let body = String::from_utf8(sample(5, "2026-11-14T12:00:00Z"))
+    .unwrap()
+    .replace("What changed", "Different release notes");
+  save_offer_list(&dir, &body);
+  let answer = gated_offer(&dir, &gate, t + Duration::from_secs(1), NOW + 1);
+  assert!(matches!(answer, Err(Error::SameSequence)), "{answer:?}");
+  let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cached_offer_respects_a_newer_list_saved_by_another_copy() {
+  let dir = temp_dir("gate-new-list");
+  let gate = Mutex::new(Gate::new());
+  let t = Instant::now();
+  assert!(matches!(
+    gated_offer(&dir, &gate, t, NOW),
+    Ok(Verdict::Available { .. })
+  ));
+  let body = String::from_utf8(sample(6, "2026-11-14T12:00:00Z")).unwrap().replace(
+    r#""releases":"#,
+    &format!(r#""unsafe_versions":[{{"version":"{SAMPLE_STABLE}","reason":"Use the fixed release."}}],"releases":"#),
+  );
+  save_offer_list(&dir, &body);
+  let answer = gated_offer(&dir, &gate, t + Duration::from_secs(1), NOW + 1);
+  assert!(
+    matches!(answer, Err(Error::Invalid(ref why)) if why.contains("unsafe")),
+    "{answer:?}"
+  );
+  assert_eq!(notice(&answer).event, ERROR);
+  let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cached_offer_cannot_lower_the_floor_or_extend_the_interval() {
+  let dir = temp_dir("gate-floor");
+  let gate = Mutex::new(Gate::new());
+  let t = Instant::now();
+  let query = |s| gated_offer(&dir, &gate, t + Duration::from_secs(s), NOW + s);
+  let put = |n| {
+    let (json, sig) = signed(n, "2026-11-14T12:00:00Z");
+    store(&dir, &Held::verify(&json, &sig, &test_trust()).unwrap()).unwrap();
+  };
+  assert!(matches!(
+    query(0),
+    Ok(Verdict::Available { sequence: 5, .. })
+  ));
+  put(7);
+  assert!(matches!(
+    query(1),
+    Ok(Verdict::Available { sequence: 7, .. })
+  ));
+  put(6);
+  let answer = query(2);
+  assert!(matches!(answer, Err(Error::Storage(_))));
+  assert!(download_feed(&answer, load_held(&dir, &test_trust()).map(|h| h.feed)).is_none());
+  assert!(matches!(
+    query(MIN_INTERVAL.as_secs()),
+    Err(Error::RolledBack(6, 5))
+  ));
+  let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cached_offer_needs_a_readable_verified_list() {
+  let dir = temp_dir("gate-damage");
+  let t = Instant::now();
+  for missing in [true, false] {
+    let gate = Mutex::new(Gate::new());
+    assert!(matches!(
+      gated_offer(&dir, &gate, t, NOW),
+      Ok(Verdict::Available { .. })
+    ));
+    if missing {
+      std::fs::remove_file(held_path(&dir)).unwrap();
+    } else {
+      std::fs::write(held_path(&dir), b"broken").unwrap();
+    }
+    assert_eq!(notice(&gated_offer(&dir, &gate, t, NOW)).event, ERROR);
+  }
+  let _ = std::fs::remove_dir_all(dir);
 }
 
 // ---- A mixed pair (a publish spreading through the site's caches) ----
@@ -1419,7 +1583,7 @@ fn a_long_pq_reason_is_cut() {
     MAX_REASON_CHARS + 3
   );
   assert_eq!(
-    capped(&"é".repeat(200)).chars().count(),
+    capped(&"Ã©".repeat(200)).chars().count(),
     MAX_REASON_CHARS + 3
   );
 }

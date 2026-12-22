@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,11 +14,18 @@ IDENTIFIER = "io.6529.desktop.qualification"
 PREFIX = "0.0.900-rehearsal."
 
 # Only the sample site runs this probe. Its own Node server records what
-# WKWebView read from the native bridge and the PID of the bundled Node.
+# the browser read from the native bridge and the PID of the bundled Node.
 PROBE = """
+const step = name => fetch('/qualification-' + name, {method: 'POST'});
 (async () => {
+  await step("page");
   const info = await window.api.getInfo();
+  await step("info");
+  window.api.onNavigate(() => {});
+  window.api.onWalletConnection(() => {});
+  await window.api.navigationReady();
   const before = await window.updater.getState();
+  await step("settings");
   const saved = await window.store.get('upgrade-fixture');
   if (info.app_version === '0.0.900-rehearsal.1') {
     await window.store.set('upgrade-fixture', 'synthetic');
@@ -33,6 +41,10 @@ PROBE = """
   fetch('/qualification', {method: 'POST', body: JSON.stringify(state)}));
 """
 HANDLER = """
+    if (req.url === '/' || ['/qualification-page', '/qualification-info', '/qualification-settings'].includes(req.url)) {
+      fs.appendFileSync(REPORT_FILE + '.steps', req.url + ' ');
+      if (req.method === 'POST') return res.writeHead(204).end();
+    }
     if (req.method === 'POST' && req.url === '/qualification') {
       let body = '';
       req.on('data', chunk => { body += chunk; });
@@ -94,6 +106,22 @@ def package(root, runtime, site, number):
     return copy
 
 
+def diagnostics(trace, result):
+    # Copy only known milestones. Keep the host's raw messages private.
+    raw = trace.read_text(errors="replace")
+    log = Path.home() / "Library/Logs" / IDENTIFIER / "web-server.log"
+    if log.is_file():
+        raw += log.read_text(errors="replace")
+    stages = re.findall(r"startup: [a-z ]+\+\d+ ms", raw)
+    codes = ("web server stopped", "the main window did not open", "the web server exited",
+             "the web server did not answer", "bundled Node runtime is missing", "in-memory credential store",
+             "could not start", "native auth: API endpoint", "native auth: no API endpoint", "panicked",
+             "main page could not open", "fake web listening", "Permission denied", "engine:")
+    print("Host milestones", stages, [code for code in codes if code in raw], flush=True)
+    steps = result.with_suffix(".json.steps")
+    print("Sample site requests", steps.read_text() if steps.exists() else "none", flush=True)
+
+
 def launch(live, number, before, after):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", live)
     info = plistlib.loads((live / "Contents/Info.plist").read_bytes())
@@ -103,12 +131,16 @@ def launch(live, number, before, after):
     version = PREFIX + str(number)
     result = live.parent.parent / "result.json"
     result.unlink(missing_ok=True)
+    result.with_suffix(".json.steps").unlink(missing_ok=True)
+    trace = result.with_suffix(".host")
     env = {key: value for key, value in os.environ.items() if not key.startswith("DESKTOP_")}
+    env["DESKTOP_AUTH_STORE"] = "memory"
     if number == 3:
         env["DESKTOP_REHEARSAL_FAIL_START"] = version
     start = time.monotonic()
-    with subprocess.Popen([exe], env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+    with trace.open("wb") as log, subprocess.Popen(
+        [exe], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log
+    ) as process:
         try:
             if number == 3:
                 if process.wait(timeout=45) != 3 or result.exists():
@@ -117,14 +149,21 @@ def launch(live, number, before, after):
                 return
             while not result.exists():
                 if process.poll() is not None or time.monotonic() - start > 90:
-                    sys.exit(f"No response from WKWebView in {version}.")
+                    diagnostics(trace, result)
+                    sys.exit(f"No response from WKWebView in {version}. Exit code {process.poll()}.")
                 time.sleep(0.1)
             pid, state = json.loads(result.read_text())
             arch = "arm64" if os.uname().machine == "arm64" else "x64"
             expected = [version, "tauri", "local", "darwin", arch, "localcore6529", True,
                         version, None if number == 1 else "synthetic", before, before, after, after]
             if state != expected:
+                diagnostics(trace, result)
                 sys.exit(f"Unexpected native state for {version}: {state}")
+            while "startup: main page ready +" not in trace.read_text(errors="replace"):
+                if process.poll() is not None or time.monotonic() - start > 90:
+                    diagnostics(trace, result)
+                    sys.exit(f"The updater never observed a healthy page in {version}.")
+                time.sleep(0.1)
             print(f"WKWebView confirmed {version}, profile and update settings in "
                   f"{time.monotonic() - start:.2f} s.", flush=True)
             process.terminate()

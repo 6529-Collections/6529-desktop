@@ -24,7 +24,7 @@
 // - A newer list kept is said once in the host log with the key that
 //   verified its post-quantum co-signature (pq.rs).
 
-use super::check::{decide, Held, Verdict};
+use super::check::{assess, decide, Held, Verdict};
 use super::{feed, pq, Error, Trust, MAX_FEED_BYTES, MAX_SIG_BYTES};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -302,6 +302,34 @@ pub fn store(data_dir: &Path, held: &Held) -> Result<(), Error> {
   std::fs::rename(&tmp, &path).map_err(fail)
 }
 
+/// Another copy of Desktop can replace the saved list before the next
+/// scheduled fetch. Verify it and apply the release rules at the time of use.
+pub fn check_saved(
+  data_dir: &Path,
+  trust: &Trust,
+  current: &str,
+  channel: &str,
+  now: u64,
+  previous: &Verdict,
+) -> Result<Verdict, Error> {
+  let held = read_held(data_dir, trust)?.ok_or(Error::Storage("no saved release list"))?;
+  let floor = match previous {
+    Verdict::Current { sequence, .. } | Verdict::Available { sequence, .. } => *sequence,
+  };
+  if held.feed.sequence < floor {
+    // RolledBack permits a download using the local copy. Here it is the
+    // local copy itself that went backwards.
+    return Err(Error::Storage(
+      "the saved release list is older than the last check",
+    ));
+  }
+  let answer = assess(&held.feed, current, channel, now)?;
+  if held.feed.sequence == floor && &answer != previous {
+    return Err(Error::SameSequence);
+  }
+  Ok(answer)
+}
+
 /// One check, start to end: fetch, decide against the list held, keep a
 /// newer list. A fetch that fails answers from nothing: the app says it
 /// could not check, never "up to date". `log` gets one line for a newer
@@ -312,10 +340,11 @@ pub fn check_now(
   trust: &Trust,
   current: &str,
   channel: &str,
-  now: u64,
+  now: impl FnOnce() -> u64,
   log: &dyn Fn(&str),
 ) -> Result<Verdict, Error> {
-  check_fetched_with_log(data_dir, fetch(url), trust, current, channel, now, log)
+  let pair = fetch(url);
+  check_fetched_with_log(data_dir, pair, trust, current, channel, now(), log)
 }
 
 /// [`check_now`] after the fetch: `fetched` is its result. A failed fetch

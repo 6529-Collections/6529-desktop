@@ -53,6 +53,25 @@ RUN
 chmod 755 "$app/AppRun"
 
 feed() { python3 -I "$signer" "$@" --rehearsal; }
+sign_next() {
+  local dir=$1 signature
+  feed cosign-test "$dir" --test-key
+  feed digest "$dir" >/dev/null
+  signature=$(feed sign-test "$dir")
+  feed attach "$dir" "$signature" --test-key
+  feed verify "$dir" --test-key >/dev/null
+}
+
+revocation_lists() {
+  local version=$1
+  cp -a releases/feed2 releases/feedwithdrawn
+  feed withdraw releases/feedwithdrawn "$version" --test-key
+  sign_next releases/feedwithdrawn
+  cp -a releases/feed2 releases/feedunsafe
+  feed set releases/feedunsafe --unsafe "$version=Rehearsal" --allow-newest-unsafe --test-key
+  sign_next releases/feedunsafe
+}
+
 for n in 0 1 2 3; do
   v=0.0.900-rehearsal.$n
   release="$work/releases/$v"
@@ -85,10 +104,7 @@ for n in 0 1 2 3; do
   (cd "$release" && sha256sum "$name" release.json > SHA256SUMS)
   echo "Local Desktop rehearsal $v" > notes
   feed add sign "$release" "$v" --notes-file notes --test-key
-  feed cosign-test sign --test-key
-  feed digest sign >/dev/null
-  signature=$(feed sign-test sign)
-  feed attach sign "$signature" --test-key
-  feed verify sign --test-key >/dev/null
+  sign_next sign
   cp -a sign "releases/feed$n"
+  if [[ $n == 2 ]]; then revocation_lists "$v"; fi
 done

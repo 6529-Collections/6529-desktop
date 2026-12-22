@@ -48,28 +48,30 @@ fn check_list(
 ) -> Result<crate::updates::check::Verdict, crate::updates::Error> {
   use crate::updates::gate::{checked, Gate};
   use crate::updates::notice::notice;
-  use crate::updates::{channel, feed_url, fetch::check_now, Error, Trust};
+  use crate::updates::{channel, feed_url, fetch, Error, Trust};
   use std::sync::Mutex;
   use tauri::Manager;
   static GATE: Mutex<Gate> = Mutex::new(Gate::new());
-  let answer = checked(&GATE, std::time::Instant::now, || {
-    LAST_FETCH.store(unix_now(), std::sync::atomic::Ordering::Relaxed);
+  let answer = checked(&GATE, std::time::Instant::now, |previous| {
     let current = app.package_info().version.to_string();
-    match app.path().app_data_dir() {
-      // A list is taken only with a verified post-quantum co-signature
-      // (updates::pq, from rc.6); a newer list kept is said in the host log
-      // with the key that verified it.
-      Ok(dir) => check_now(
-        &dir,
-        feed_url(),
-        &Trust::desktop(),
-        &current,
-        channel(),
-        unix_now(),
-        &|line| crate::web_server::log_host(app, &format!("updates: {line}")),
-      ),
-      Err(_) => Err(Error::Storage("no data folder")),
+    let dir = app
+      .path()
+      .app_data_dir()
+      .map_err(|_| Error::Storage("no data folder"))?;
+    let trust = Trust::desktop();
+    if let Some(previous) = previous {
+      return fetch::check_saved(&dir, &trust, &current, channel(), unix_now(), previous);
     }
+    LAST_FETCH.store(unix_now(), std::sync::atomic::Ordering::Relaxed);
+    fetch::check_now(
+      &dir,
+      feed_url(),
+      &trust,
+      &current,
+      channel(),
+      unix_now,
+      &|line| crate::web_server::log_host(app, &format!("updates: {line}")),
+    )
   });
   if emit {
     #[cfg(feature = "auto-install")]
@@ -84,7 +86,7 @@ fn check_list(
 }
 
 /// When the list was last really fetched (Unix seconds; 0: not yet). A
-/// check inside the gate's interval reuses that answer, so "Checked ..."
+/// check inside the gate's interval uses the list on disk, so "Checked ..."
 /// says this time, not the time of the request (seen in the macOS
 /// rehearsal: "Check now" showed the click's time for a list read minutes
 /// before).

@@ -73,7 +73,10 @@ class Handler(BaseHTTPRequestHandler):
         n = case.feed
         path = urlsplit(self.path).path
         if path in ("/desktop-releases.json", "/desktop-releases.json.sig"):
-            self.respond((releases / f"feed{n}" / path.removeprefix("/desktop-")).read_bytes())
+            manifest = case.manifest or f"feed{n}"
+            if path.endswith(".sig"):
+                case.signatures.append(manifest)
+            self.respond((releases / manifest / path.removeprefix("/desktop-")).read_bytes())
             return
         if path != f"/download/{version(n)}/{artifact(n).name}":
             return self.send_error(404)
@@ -138,6 +141,8 @@ class Case:
         self.events = []
         self.downloads = []
         self.feed = 2
+        self.manifest = None
+        self.signatures = []
         self.resumed = 0
         self.defer = False
         self.error = None
@@ -280,6 +285,16 @@ class Case:
         assert not state.get("image")
         result = state["result"]
         assert result["word"] == "UPDATED" and result["version"] == version(n)
+
+    def startup(self):
+        # A fast server can become ready while WebKit is still opening the
+        # startup page. Every launch must reach the site on its first try.
+        for _ in range(12):
+            self.launch(1)
+            self.quit()
+            self.installed(1)
+            self.previous(None)
+        assert not self.downloads
 
     def migration(self):
         self.launch(0)
@@ -442,7 +457,7 @@ class Case:
         self.previous(None)
         assert self.downloads == [2, 2] and not self.state()["ready"]
 
-    def interruption(self):
+    def interrupt_after_download(self):
         self.launch(1)
         self.stage(1)
         # Abrupt loss of the running host before a normal quit.
@@ -455,11 +470,45 @@ class Case:
         assert self.process.wait(timeout=30) != 0
         self.installed(1)
         self.previous(None)
+
+    def interruption(self):
+        self.interrupt_after_download()
         self.launch(1)
         self.event(1, "state", "U8")
         self.quit()
         self.confirm(2, 1)
         assert self.downloads == [2]
+
+    def revoked(self):
+        # Start a fresh host so this check fetches the replacement list.
+        self.interrupt_after_download()
+        self.manifest = f"feed{self.name}"
+        self.launch(1)
+        self.event(1, "state", "U8")
+        self.events.clear()
+        self.commands.put("check")
+        self.event(1, "ok", "check")
+        if self.name == "unsafe":
+            assert self.event(1, "update-error")["kind"] == "refused"
+            self.event(1, "state", "U3")
+        else:
+            self.event(1, "state", "U1")
+        assert self.manifest in self.signatures
+        self.commands.put("install")
+        command, reason = self.event(1, "refusal")
+        expected = "unsafe" if self.name == "unsafe" else "no newer version"
+        assert command == "install" and expected in reason, reason
+        self.quit()
+        self.installed(1)
+        self.previous(None)
+        assert self.downloads == [2]
+        assert not [e for e in self.events if e[1] in ("available", "downloaded")]
+
+    def unsafe(self):
+        self.revoked()
+
+    def withdrawn(self):
+        self.revoked()
 
     def nohealth(self):
         self.launch(1)
@@ -488,7 +537,10 @@ def rehearse(name):
         except Exception:
             print("Bridge events:", case.events[-12:])
             print("Last Desktop messages:")
-            print("\n".join(case.log.read_text(errors="replace").splitlines()[-10:]))
+            for path in (case.log, case.data / "logs/web-server.log"):
+                if path.is_file():
+                    lines = path.read_text(errors="replace").splitlines()
+                    print("\n".join(lines[-12:]))
             raise
         finally:
             server.shutdown()
@@ -502,6 +554,6 @@ if __name__ == "__main__":
     assert mode in ("fuse", "extract")
     releases = Path(sys.argv[2]).resolve()
     hashes = [digest(artifact(n)) for n in range(4)]
-    for scenario in ("signal", "readonly", "restart", "copies", "retry", "corrupt",
-                     "interruption", "nohealth", "settings", "recovery", "migration"):
+    for scenario in ("startup", "signal", "readonly", "restart", "copies", "retry", "corrupt",
+                     "interruption", "withdrawn", "unsafe", "nohealth", "settings", "recovery", "migration"):
         rehearse(scenario)

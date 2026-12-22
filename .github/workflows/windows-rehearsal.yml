@@ -6,6 +6,7 @@ on:
       - 'src-tauri/**'
       - 'packaging/windows/**'
       - 'dev/fake-web/**'
+      - 'tests/macos/packaged.py'
       - 'package*.json'
       - 'rust-toolchain.toml'
       - '.github/workflows/windows-rehearsal.yml'

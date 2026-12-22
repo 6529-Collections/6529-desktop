@@ -22,6 +22,12 @@ installer and carry no unsafe flag. A list more than 30 days old or more
 than one day ahead of the computer clock cannot recommend a release.
 These rules also cover manual Linux downloads.
 
+During a session, Desktop fetches the release list at most once every ten
+minutes. Check for updates can reuse that answer. Restart and quit verify
+the signed list on disk again. If the publisher withdraws a version or marks
+it unsafe, a computer can still install it until it receives the newer list
+or the stored list expires.
+
 If Desktop cannot read its update settings, it pauses automatic installs.
 Windows verifies the recovery installer before offering a restart when
 an update supports rollback. On macOS the exchange keeps the previous app

@@ -19,30 +19,14 @@ foreach ($path in $dest,$profileDir,$localDir,$uninstallKey) {
   if (Test-Path -LiteralPath $path) { throw 'Runner has a previous installation' }
 }
 $site = (New-Item -ItemType Directory -Path (Join-Path $lab 'site')).FullName
-# Show the result only after both native calls succeed. The existing waiter
-# also independently reads the native version from the running WebView.
-$probe = @'
-(async () => {
-  const app = await window.api.getInfo();
-  const before = await window.updater.getState();
-  const marker = await window.store.get('upgrade-fixture');
-  if (app.app_version === '0.0.900-rehearsal.1') {
-    await window.store.set('upgrade-fixture', 'synthetic');
-    await window.updater.setSettings({check: false, auto: false});
-  } else if (app.app_version === '0.0.900-rehearsal.4') {
-    await window.updater.setSettings({check: true, auto: true});
-  }
-  const after = await window.updater.getState();
-  document.title = JSON.stringify([before.running, before.check, before.auto,
-    marker ?? null, after.check, after.auto]);
-})().catch(() => { document.title = 'Native probe failed'; });
-'@
-$fixture = Get-Content -Raw dev/fake-web/server.js
-if (!$fixture.Contains('<title>Fake web</title>') -or !$fixture.Contains('</script>')) {
-  throw 'The sample site changed'
-}
-$fixture.Replace('<title>Fake web</title>','<title></title>').Replace('</script>', "$probe</script>") |
-  Set-Content -Encoding utf8 (Join-Path $site 'server.js')
+# Reuse the sample site that exercises the native bridge on macOS. Its
+# Node process reports the browser's result by atomic file replacement.
+python -I -X utf8 -c "from pathlib import Path; import runpy, sys; runpy.run_path('tests/macos/packaged.py')['sample_site'](Path(sys.argv[1]))" $site
+if ($LASTEXITCODE) { throw 'Cannot prepare the sample site' }
+node --check "$site/server.js"
+if ($LASTEXITCODE) { throw 'Invalid sample site' }
+$env:DESKTOP_AUTH_STORE = 'memory'
+$env:DESKTOP_BACKEND_TARGET = 'test'
 $env:DESKTOP_PACKAGING_WEB_DIR = $site
 $env:DESKTOP_PACKAGING_MAX_REL_PATH = '64'
 $env:DESKTOP_UPDATE_CHANNEL = 'test'
@@ -52,7 +36,6 @@ $env:DESKTOP_UPDATE_FEED_URL = 'http://127.0.0.1:1/releases.json'
 $node = 'target/qualification/node.exe'
 New-Item -ItemType Directory -Path 'src-tauri/target/qualification' | Out-Null
 Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination "src-tauri/$node"
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9355'
 $hashes = @{}
 $buildDifferences = @()
 $extractor = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
@@ -68,7 +51,7 @@ foreach ($n in 1..4) {
       active = $true
       resources = @{ $node = 'node/node.exe' }
       windows = @{
-        webviewInstallMode = @{ type = 'skip' }
+        webviewInstallMode = @{ type = 'downloadBootstrapper'; silent = $true }
         nsis = @{ installerHooks = (Resolve-Path "$PSScriptRoot/installer-hooks.nsh").Path.Replace('\','/') }
       }
     }
@@ -90,7 +73,24 @@ foreach ($n in 1..4) {
   $hashes[$n] = (Get-FileHash -LiteralPath "$unpack/desktop-6529.exe").Hash
   if (@($hashes.Values | Sort-Object -Unique).Count -ne $n) { throw 'A build reused a previous program' }
   Write-Host "Version $version build SHA256 $built, packaged SHA256 $($hashes[$n])"
-  if ($built -ne $hashes[$n]) { $buildDifferences += $version }
+  if ($built -ne $hashes[$n]) {
+    # Allow only Tauri's documented NSIS marker. Every other byte must
+    # still match, including the parts outside an Authenticode signature.
+    $compare = @'
+import pathlib, sys
+a, b = (pathlib.Path(f).read_bytes() for f in sys.argv[1:])
+before = b'__TAURI_BUNDLE_TYPE_VAR_UNK'
+after = b'__TAURI_BUNDLE_TYPE_VAR_NSS'
+if a.count(before) == 1 and a.replace(before, after) == b:
+    print("Only Tauri's bundle marker changed from UNK to NSS")
+else:
+    diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    print("Build and package lengths", len(a), len(b), "byte differences", len(diff), "offsets", diff[:8])
+    sys.exit(1)
+'@
+    $compare | python -I - "$target/desktop-6529.exe" "$unpack/desktop-6529.exe"
+    if ($LASTEXITCODE) { $buildDifferences += $version }
+  }
 }
 
 function Invoke-Package([int]$n) {
@@ -107,17 +107,32 @@ function Invoke-Package([int]$n) {
 }
 function Test-Launch([int]$n, [bool]$before, [bool]$after) {
   $version = "0.0.900-rehearsal.$n"
-  $start = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  $app = Start-Process -FilePath $exe -PassThru
-  $line = & node "$PSScriptRoot/wait-content.mjs" 9355 $start 120
-  if ($LASTEXITCODE) { throw "$version did not render the sample site. Last state $line" }
-  $state = $line | ConvertFrom-Json
+  $result = Join-Path $site 'result.json'
+  foreach ($file in $result,"$result.steps") {
+    if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+  }
+  $start = [Diagnostics.Stopwatch]::StartNew()
+  $app = Start-Process -FilePath $exe -PassThru -RedirectStandardError "$lab/err" -RedirectStandardOutput "$lab/out"
+  while (!(Test-Path -LiteralPath $result)) {
+    if ($app.HasExited -or $start.Elapsed.TotalSeconds -gt 90) {
+      $trace = @("$lab/err","$lab/out","$localDir/logs/web-server.log","$profileDir/logs/web-server.log")
+      $patterns = 'startup: [a-z ]+\+\d+ ms|web server failed|web server exited|WebView2|bundled Node|panicked at|the main window did not open'
+      Get-Content $trace -ErrorAction SilentlyContinue | Select-String -Pattern $patterns -AllMatches |
+        ForEach-Object { $_.Matches.Value } | Select-Object -Last 24
+      if (Test-Path "$result.steps") { Write-Host "Browser progress $(Get-Content "$result.steps" -Raw)" }
+      throw "$version did not render the sample site. Desktop exited: $($app.HasExited)"
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  $report = Get-Content $result -Raw | ConvertFrom-Json -NoEnumerate
   $marker = if ($n -eq 1) { $null } else { 'synthetic' }
-  $expected = ConvertTo-Json -InputObject @($version,$before,$before,$marker,$after,$after) -Compress
-  if ($state.app.app_version -cne $version -or $state.app.environment -cne 'local' -or
-      $state.app.supportsInAppUpdates -ne $true -or $state.app.scheme -cne 'localcore6529' -or
-      $state.title -cne $expected) { throw "Wrong profile, switches or version: $line" }
-  Write-Host "Rendered $version in $($state.contentMs) ms. State $($state.title)"
+  $expected = @($version,'tauri','local','win32','x64','localcore6529',$true,$version,$marker,$before,$before,$after,$after)
+  if ((ConvertTo-Json -InputObject $report[1] -Compress) -cne (ConvertTo-Json -InputObject $expected -Compress)) {
+    throw "Wrong profile, version or settings for $version"
+  }
+  $child = Get-Process -Id $report[0]
+  if ($child.Path -ne "$dest\node\node.exe") { throw 'Unexpected Node executable' }
+  Write-Host "Rendered $version in $($start.ElapsedMilliseconds) ms. Automatic install changed from $before to $after"
   $app.Refresh()
   if (!$app.CloseMainWindow() -or !$app.WaitForExit(30000) -or $app.ExitCode -ne 0) {
     throw 'Desktop failed to exit normally'
