@@ -2613,6 +2613,8 @@ fn appimage_installs_then_requires_the_main_page_or_a_permitted_rollback() {
     "retry",
     "withdrawn",
     "different-copy",
+    "swap-failed",
+    "undo-failed",
   ] {
     let dir = temp(&format!("appimage-{case}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -2710,7 +2712,41 @@ fn appimage_installs_then_requires_the_main_page_or_a_permitted_rollback() {
         assert_eq!(state.phase, Phase::Idle);
       }
     }
-    assert_eq!(u.install(&list, NOW, case != "healthy").unwrap(), NEXT);
+    if matches!(case, "swap-failed" | "undo-failed") {
+      let result = u.install_if(
+        &list,
+        NOW,
+        true,
+        || Ok((list.clone(), NOW)),
+        || {
+          if case == "undo-failed" {
+            // Reproduce the pair on disk when the exchange succeeded but undo failed.
+            let saved = slot.join("saved");
+            std::fs::rename(&path, &saved).unwrap();
+            std::fs::rename(&previous, &path).unwrap();
+            std::fs::rename(&saved, &previous).unwrap();
+          }
+          std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o500)).unwrap();
+          Ok(())
+        },
+      );
+      std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
+      assert!(result.is_err());
+      let state = u.load();
+      if case == "swap-failed" {
+        assert_eq!(std::fs::read(&path).unwrap(), OLD);
+        assert_eq!(state.phase, Phase::Idle);
+        assert!(state.image.is_none());
+        assert_eq!(state.tries.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+        continue;
+      }
+      assert!(matches!(state.phase, Phase::Installing { .. }));
+      assert!(state.image.is_some());
+      assert!(state.tries.is_empty());
+    } else {
+      assert_eq!(u.install(&list, NOW, case != "healthy").unwrap(), NEXT);
+    }
     assert_eq!(std::fs::read(&path).unwrap(), NEW);
     assert_eq!(std::fs::read(&previous).unwrap(), OLD);
     u.running = NEXT.into();
@@ -2801,7 +2837,10 @@ fn appimage_installs_then_requires_the_main_page_or_a_permitted_rollback() {
         }
       }
       let restored = u.at_start(Some(&list), NOW + 100).unwrap();
-      assert_eq!(restored, matches!(case, "recover" | "retry"));
+      assert_eq!(
+        restored,
+        matches!(case, "recover" | "retry" | "undo-failed")
+      );
       if restored {
         assert_eq!(std::fs::read(&path).unwrap(), OLD);
         u.running = RUNNING.into();
@@ -2854,6 +2893,15 @@ fn failed_appimage_rollbacks_have_a_persistent_limit() {
     state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
     assert_eq!(state.image.as_ref().unwrap().rollback_attempts, attempt);
   }
+  // The final exchange can take effect even when it reports an error.
+  let mut restored = state.clone();
+  assert_eq!(restored.on_start(RUNNING, NOW, true), Start::Watch);
+  assert!(restored.image.as_ref().unwrap().restored);
+  assert!(!restored.healthy(RUNNING, NOW, true));
+  restored.web_ready(RUNNING, NOW);
+  assert!(restored.healthy(RUNNING, NOW, true));
+  assert_eq!(restored.result.unwrap().word, "ROLLED_BACK");
+
   assert_eq!(state.on_start(NEXT, NOW, true), Start::Nothing);
   assert_eq!(state.result.unwrap().word, "FAILED");
 }

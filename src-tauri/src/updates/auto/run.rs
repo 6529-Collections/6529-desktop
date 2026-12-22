@@ -457,6 +457,11 @@ impl Updater<'_> {
     match result {
       Ok(()) => Ok(plan.version),
       Err(e) => {
+        // Undo can fail after an AppImage exchange. Keep the startup and
+        // rollback records unless the original file is still in place.
+        if self.platform == Some(Platform::LinuxX64) && self.apply.verify_source(&plan).is_err() {
+          return Err(e);
+        }
         let _ = self.edit(|s| {
           s.install_not_started(now, &e);
           s.image = None;

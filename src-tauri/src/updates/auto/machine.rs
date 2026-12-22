@@ -681,14 +681,11 @@ impl State {
     }
   }
 
-  /// The way back could not be started: stay on the new release, once.
+  /// An AppImage rollback may have replaced the file before reporting an
+  /// error. Check which release starts next, even after the last attempt.
   pub fn go_back_failed(&mut self, now: u64, why: &str) {
     if let Phase::GoingBack { to, .. } = self.phase.clone() {
-      if self
-        .image
-        .as_ref()
-        .is_none_or(|image| image.rollback_attempts >= MAX_TRIES)
-      {
+      if self.image.is_none() {
         self.phase = Phase::Idle;
       }
       self.finish("FAILED", &to, now, why);
