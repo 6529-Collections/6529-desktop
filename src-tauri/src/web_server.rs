@@ -473,6 +473,28 @@ pub fn entry_in(dir: &Path) -> Result<PathBuf, String> {
   std::path::absolute(dir.join(ENTRY_FILE)).map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
+fn linux_node_paths(cmd: &mut Command, paths: &mut WebPaths) {
+  use std::os::unix::process::CommandExt;
+
+  // Node decodes argv as UTF-8.
+  let raw = paths.entry.to_str().is_none();
+  if raw
+    || paths
+      .entry
+      .canonicalize()
+      .is_ok_and(|entry| entry.to_str().is_none())
+  {
+    cmd
+      .arg0("node")
+      .args(["--preserve-symlinks", "--preserve-symlinks-main"]);
+    if raw {
+      paths.web_dir = PathBuf::from("/proc/self/cwd");
+      paths.entry = paths.web_dir.join(ENTRY_FILE);
+    }
+  }
+}
+
 fn start(app: &AppHandle, port: u16) -> Result<(), String> {
   let paths = locate(app)?;
   let log_dir = app.path().app_log_dir().map_err(|e| e.to_string())?;
@@ -497,17 +519,7 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
   #[cfg(target_os = "linux")]
   let mut paths = paths;
   #[cfg(target_os = "linux")]
-  if paths.entry.to_str().is_none() {
-    // Node decodes argv as UTF-8. Resolve the checked bundle through the
-    // child's working directory and keep Node from expanding that link to
-    // the original byte path when it loads server.js and its dependencies.
-    use std::os::unix::process::CommandExt;
-    cmd
-      .arg0("node")
-      .args(["--preserve-symlinks", "--preserve-symlinks-main"]);
-    paths.web_dir = PathBuf::from("/proc/self/cwd");
-    paths.entry = paths.web_dir.join(ENTRY_FILE);
-  }
+  linux_node_paths(&mut cmd, &mut paths);
   cmd
     .arg(&paths.entry)
     // The lifeline: the host keeps the write end (in `Child::stdin`) open for
@@ -1172,6 +1184,38 @@ mod tests {
     assert!(req.contains("\r\nHost: localhost:7721\r\n"));
     // /favicon.ico would be routed to a profile page ("/[user]").
     assert!(!req.contains("favicon.ico"));
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn node_keeps_the_utf8_alias_for_a_split_mount_name() {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+
+    let base = std::env::temp_dir().join(format!("desktop-6529-test-{}", seed()));
+    fs::create_dir(&base).unwrap();
+    let mount = base.join(std::ffi::OsStr::from_bytes(b".mount_6529 \xce"));
+    fs::create_dir(&mount).unwrap();
+    fs::write(mount.join(ENTRY_FILE), "").unwrap();
+    let dir = fs::File::open(&mount).unwrap();
+    let alias = PathBuf::from(format!(
+      "/proc/{}/fd/{}",
+      std::process::id(),
+      dir.as_raw_fd()
+    ));
+    let mut paths = WebPaths {
+      entry: entry_in(&alias).unwrap(),
+      web_dir: alias.clone(),
+      node: "node".into(),
+    };
+    let mut cmd = Command::new(&paths.node);
+    linux_node_paths(&mut cmd, &mut paths);
+    assert_eq!(paths.entry, alias.join(ENTRY_FILE));
+    assert_eq!(paths.web_dir, alias);
+    assert_eq!(
+      cmd.get_args().collect::<Vec<_>>(),
+      ["--preserve-symlinks", "--preserve-symlinks-main"]
+    );
+    fs::remove_dir_all(base).unwrap();
   }
 
   #[test]

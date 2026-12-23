@@ -66,8 +66,11 @@ the website, Core, signing inputs and package built for distribution.
 Use a separate test VM without a network adapter. Start one Wayland
 compositor and a session bus for a regular test user. The controller finds the Wayland
 compositor and session bus in the guest. Copy the controller
-and the four test images, digests and signed lists from the test build
-into that VM. Keep the files inside the test VM. Use a fresh folder for each run.
+into that VM. Put the four test images, digests and signed lists on a
+separate virtual disk. Attach it read-only and mount it at `releases`
+beside the controller. The `readonly` test checks the filesystem mount
+flags. File permissions alone do not make a mount read-only.
+Keep the files inside the test VM. Use a fresh folder for each run.
 
 Run this from the folder containing the controller and the releases folder.
 The test user needs Python 3.10 or later, GTK 3, WebKitGTK 4.1, desktop

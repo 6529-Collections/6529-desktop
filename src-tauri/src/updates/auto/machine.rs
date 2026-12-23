@@ -524,6 +524,13 @@ impl State {
     }
   }
 
+  fn recovery_failed(&mut self, candidate: &str, now: u64) -> Start {
+    self.phase = Phase::Idle;
+    let why = "the previous release also failed its startup check";
+    self.finish("FAILED", candidate, now, why);
+    Start::StuckOnProbation(why.into())
+  }
+
   /// At every start of the app, running `running`.
   pub fn on_start(&mut self, running: &str, now: u64, way_back_at_hand: bool) -> Start {
     self.on_start_with(running, now, way_back_at_hand, true)
@@ -601,10 +608,7 @@ impl State {
             };
             return Start::Watch;
           }
-          self.phase = Phase::Idle;
-          let why = "the previous release also failed its startup check";
-          self.finish("FAILED", &to, now, why);
-          return Start::StuckOnProbation(why.into());
+          return self.recovery_failed(&to, now);
         }
         self.phase = Phase::Idle;
         self.finish(
@@ -676,6 +680,9 @@ impl State {
             ready_at: None,
           };
           return Start::Watch;
+        }
+        if self.image.as_ref().is_some_and(|image| image.restored) {
+          return self.recovery_failed(&from, now);
         }
         // Probation failed.
         self.refuse(Mark {

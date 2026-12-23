@@ -205,6 +205,11 @@ pub async fn native_auth_restart_profile_restore<R: Runtime>(
     &app,
     "native auth: restarting after a failed profile restore",
   );
+  #[cfg(all(target_os = "linux", feature = "auto-install"))]
+  if crate::updates::auto::linux::running().is_ok() {
+    app.exit(tauri::RESTART_EXIT_CODE);
+    return Ok(());
+  }
   app.request_restart();
   Ok(())
 }

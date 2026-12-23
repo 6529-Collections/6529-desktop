@@ -3104,8 +3104,7 @@ fn appimage_installs_then_requires_the_main_page_or_a_permitted_rollback() {
   }
 }
 
-#[test]
-fn failed_appimage_rollbacks_have_a_persistent_limit() {
+fn appimage_after_failed_starts() -> State {
   use super::machine::ImageUpdate;
   let plan = offered(&two(), RUNNING, Platform::WindowsX64, NOW).unwrap();
   let mut state = ready_state(&plan);
@@ -3121,6 +3120,38 @@ fn failed_appimage_rollbacks_have_a_persistent_limit() {
   for _ in 0..MAX_LAUNCHES {
     assert_eq!(state.on_start(NEXT, NOW, true), Start::Watch);
   }
+  state
+}
+
+#[test]
+fn failed_appimage_recovery_refuses_only_the_candidate() {
+  let mut state = appimage_after_failed_starts();
+  assert!(matches!(
+    state.on_start(NEXT, NOW, true),
+    Start::GoBack { to } if to == RUNNING
+  ));
+  let refused = state.refused.clone();
+  assert_eq!(refused.len(), 1);
+  assert_eq!(refused[0].version, NEXT);
+  for _ in 0..MAX_LAUNCHES {
+    assert_eq!(state.on_start(RUNNING, NOW, true), Start::Watch);
+  }
+  let why = "the previous release also failed its startup check";
+  assert_eq!(
+    state.on_start(RUNNING, NOW, true),
+    Start::StuckOnProbation(why.into())
+  );
+  assert_eq!(state.phase, Phase::Idle);
+  assert_eq!(state.refused, refused);
+  let result = state.result.unwrap();
+  assert_eq!(result.word, "FAILED");
+  assert_eq!(result.version, NEXT);
+  assert_eq!(result.why, why);
+}
+
+#[test]
+fn failed_appimage_rollbacks_have_a_persistent_limit() {
+  let mut state = appimage_after_failed_starts();
   for attempt in 1..=MAX_TRIES {
     assert!(matches!(
       state.on_start_with(NEXT, NOW, true, true),

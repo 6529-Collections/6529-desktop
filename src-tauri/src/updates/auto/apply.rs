@@ -453,26 +453,22 @@ impl Apply for MacSwap {
       check_app(&inside, version)?;
       Self::run("/usr/bin/ditto", &[inside.as_os_str(), new.as_os_str()])
     })();
-    let detached = Self::run("/usr/bin/hdiutil", &["detach".as_ref(), mnt.as_os_str()]);
-    if detached.is_ok() {
-      let _ = std::fs::remove_dir(&mnt);
-    }
-    if let Err(e) = copied.and(detached).and_then(|_| check_app(&new, version)) {
-      let _ = std::fs::remove_dir_all(&new);
-      return Err(e);
-    }
-    // Put the checked replacement in the recovery slot before the exchange.
-    // A crash after the swap leaves the old app at its permanent name.
-    self.verify_bundle(&plan.from)?;
-    if !permitted() {
-      let _ = std::fs::remove_dir_all(&new);
-      return Err("Desktop paused the update".into());
-    }
     let prev = holder.join(PREVIOUS);
-    if prev.try_exists().map_err(|e| e.to_string())? {
-      std::fs::remove_dir_all(&prev).map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(&new, &prev).map_err(|e| e.to_string())?;
+    stage_mac_copy(
+      &mnt,
+      &new,
+      &prev,
+      || Self::run("/usr/bin/hdiutil", &["detach".as_ref(), mnt.as_os_str()]),
+      || {
+        copied?;
+        check_app(&new, version)?;
+        self.verify_bundle(&plan.from)?;
+        if !permitted() {
+          return Err("Desktop paused the update".into());
+        }
+        Ok(())
+      },
+    )?;
     checked_swap(
       &app,
       &prev,
@@ -508,6 +504,95 @@ impl Apply for MacSwap {
       .and_then(|app| self.recovery(&app, version, super::osverify::macos::check_app))
       .is_ok()
   }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn stage_mac_copy(
+  mount: &Path,
+  new: &Path,
+  prev: &Path,
+  mut detach: impl FnMut() -> Result<(), String>,
+  verify: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+  // The copy is independent of the read-only image. A busy volume is
+  // a cleanup issue and must not use up an installation attempt.
+  let detached = detach().or_else(|_| {
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    detach()
+  });
+  if detached.is_ok() {
+    let _ = std::fs::remove_dir(mount);
+  } else {
+    eprintln!("[updater] could not eject the update disk image");
+  }
+
+  // Put the checked replacement in the recovery slot before the exchange.
+  // A crash after the swap leaves the old app at its permanent name.
+  verify()
+    .and_then(|_| {
+      if prev.try_exists().map_err(|e| e.to_string())? {
+        std::fs::remove_dir_all(prev).map_err(|e| e.to_string())?;
+      }
+      std::fs::rename(new, prev).map_err(|e| e.to_string())
+    })
+    .inspect_err(|_| {
+      let _ = std::fs::remove_dir_all(new);
+    })
+}
+
+#[test]
+fn a_busy_mac_volume_does_not_reject_a_copy_or_skip_verification() {
+  use std::fs;
+  let root = std::env::temp_dir().join(format!("desktop-mac-stage-{}", std::process::id()));
+  fs::create_dir(&root).unwrap();
+  let mount = root.join("mount");
+  let new = root.join("copying.app");
+  let prev = root.join(PREVIOUS);
+  fs::create_dir(&mount).unwrap();
+  fs::create_dir(&new).unwrap();
+  fs::write(new.join("version"), "first").unwrap();
+  let mut attempts = 0;
+  let mut checked = false;
+  stage_mac_copy(
+    &mount,
+    &new,
+    &prev,
+    || {
+      attempts += 1;
+      Err("busy".into())
+    },
+    || {
+      checked = true;
+      Ok(())
+    },
+  )
+  .unwrap();
+  assert_eq!(attempts, 2);
+  assert!(checked && mount.is_dir() && !new.exists());
+
+  fs::create_dir(&new).unwrap();
+  fs::write(new.join("version"), "second").unwrap();
+  let mut attempts = 0;
+  let error = stage_mac_copy(
+    &mount,
+    &new,
+    &prev,
+    || {
+      attempts += 1;
+      if attempts == 1 {
+        Err("busy".into())
+      } else {
+        Ok(())
+      }
+    },
+    || Err("installed bundle failed verification".into()),
+  )
+  .unwrap_err();
+  assert_eq!(error, "installed bundle failed verification");
+  assert_eq!(attempts, 2);
+  assert!(!mount.exists() && !new.exists());
+  assert_eq!(fs::read_to_string(prev.join("version")).unwrap(), "first");
+  fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(any(target_os = "macos", test))]
