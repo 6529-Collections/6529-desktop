@@ -3348,6 +3348,38 @@ fn a_transaction_answer_must_be_a_hash_and_a_signature_answer_a_signature() {
   assert_eq!(handle.join().unwrap(), BridgeResponse::Ok(signature));
 }
 
+#[cfg(feature = "auto-install")]
+#[test]
+fn a_late_transaction_blocks_restart_until_both_saves_finish() {
+  let (s, verifier) = tx_setup(Verdict::Verified, Duration::from_secs(60));
+  let handle = start(&s, top_up("0x1"));
+  let id = browser_reads(&wait_opened(&s, 1))["id"]
+    .as_str()
+    .unwrap()
+    .to_owned();
+  s.fwd.cancel();
+  handle.join().unwrap();
+  let release = verifier.hold();
+  let (guard, can_restart) = crate::bridge::updater::test_wallet_reservation();
+  assert_eq!(
+    s.fwd
+      .receive_return_guarded(&answer_hash(&id, &[9; 32]), Some(guard)),
+    ReturnOutcome::LateTransaction
+  );
+  wait_until("the late verification", || {
+    !verifier.checks.lock().unwrap().is_empty()
+  });
+  assert_eq!(s.fwd.status()["pending"], false);
+  assert!(!can_restart());
+  let hash = format!("0x{}", "09".repeat(32));
+  assert_eq!(s.host.saved.lock().unwrap()[0].1["transactionHash"], hash);
+  release.send(()).unwrap();
+  wait_until("the restart reservation to clear", can_restart);
+  let saved = s.host.saved.lock().unwrap();
+  assert_eq!(saved.len(), 2);
+  assert_eq!(saved[1].1["value"], hash);
+}
+
 #[test]
 fn a_late_transaction_hash_is_checked_and_reported_as_an_event() {
   let (s, verifier) = tx_setup(Verdict::Verified, Duration::from_millis(300));

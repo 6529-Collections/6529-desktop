@@ -67,6 +67,7 @@ pub enum Platform {
   /// The legacy arm64 name would also offer it to incompatible rc.4 Macs.
   MacArm64,
   MacX64,
+  LinuxX64,
 }
 
 impl Platform {
@@ -78,6 +79,12 @@ impl Platform {
       Some(Platform::MacArm64)
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
       Some(Platform::MacX64)
+    } else if cfg!(all(
+      target_os = "linux",
+      target_arch = "x86_64",
+      feature = "auto-install"
+    )) {
+      Some(Platform::LinuxX64)
     } else {
       None
     }
@@ -86,6 +93,7 @@ impl Platform {
   pub fn suffix(self) -> &'static str {
     match self {
       Platform::WindowsX64 => "_windows-x64-setup.exe",
+      Platform::LinuxX64 => "_linux-x86_64.AppImage",
       Platform::MacArm64 | Platform::MacX64 => "_macos-universal.dmg",
     }
   }
@@ -94,9 +102,7 @@ impl Platform {
   /// `6529-Desktop_<version><suffix>`. Two such names, or none: none.
   pub fn pick(self, release: &Release) -> Option<&ReleaseFile> {
     let want = format!("6529-Desktop_{}{}", release.version, self.suffix());
-    let mut found = release.files.iter().filter(|f| f.name == want);
-    let file = found.next()?;
-    found.next().is_none().then_some(file)
+    updater_6529::unique(&release.files, |f| f.name == want)
   }
 }
 

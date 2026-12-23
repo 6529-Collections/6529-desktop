@@ -20,6 +20,8 @@ pub struct Facts {
   pub checked_at: Option<u64>,
   /// A newer release the list offers this build (version, urgent).
   pub newer: Option<(String, bool)>,
+  /// The latest compatible file already failed on this installation.
+  pub refused: Option<String>,
   /// The running release is listed unsafe, with the reason.
   pub unsafe_reason: Option<String>,
   /// The list's deadline applies to this build (Unix seconds).
@@ -91,6 +93,10 @@ type Base<'a> = &'a dyn Fn(&str, &str, Option<&str>, String) -> Value;
 fn state_of(s: &State, f: &Facts, now: u64, base: Base<'_>) -> Value {
   // An action only the person can take, or an unsafe release, first.
   if let Some(reason) = &f.unsafe_reason {
+    let note = match &f.cannot_install {
+      Some(why) => format!("{} {}", sentence(reason), sentence(why)),
+      None => reason.clone(),
+    };
     return with(
       base(
         "U12",
@@ -100,8 +106,25 @@ fn state_of(s: &State, f: &Facts, now: u64, base: Base<'_>) -> Value {
       ),
       // `note` too: the page shows a state's note under its headline (the
       // macOS rehearsal: the reason was in the state but never shown).
-      &[("reason", json!(reason)), ("note", json!(reason))],
+      &[("reason", json!(reason)), ("note", json!(note))],
     );
+  }
+  if f.below_min && f.newer.is_none() {
+    if let Some(why) = &f.cannot_install {
+      return with(
+        base(
+          "U14",
+          "cannot_install",
+          Some("Needs you"),
+          format!(
+            "{} is below the minimum supported version. {}",
+            f.running,
+            sentence(why)
+          ),
+        ),
+        &[("why", json!(why)), ("deadline", json!(f.deadline))],
+      );
+    }
   }
   match &s.phase {
     Phase::Installing { to, .. } => {
@@ -112,7 +135,12 @@ fn state_of(s: &State, f: &Facts, now: u64, base: Base<'_>) -> Value {
         format!("Installing {to}."),
       )
     }
-    Phase::Watching { to, .. } => {
+    Phase::Watching { to, .. }
+    | Phase::GoingBack {
+      from: to,
+      watch: Some(_),
+      ..
+    } => {
       return base(
         "U9",
         "checking",
@@ -175,6 +203,17 @@ fn state_of(s: &State, f: &Facts, now: u64, base: Base<'_>) -> Value {
       }
       _ => {}
     }
+  }
+  if let Some(v) = &f.refused {
+    return with(
+      base(
+        "U11",
+        "failed",
+        Some("Update failed"),
+        format!("Desktop couldn't use {v}. Check for a newer release."),
+      ),
+      &[("failedVersion", json!(v))],
+    );
   }
   if let Some((have, total)) = f.downloading {
     let v = f.newer.as_ref().map_or("the update", |(v, _)| v.as_str());

@@ -21,8 +21,9 @@
 
 use crate::updates::feed::ReleaseFile;
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(not(target_os = "linux"))]
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -169,6 +170,8 @@ impl Downloader {
     let mut idle = 0;
     let mut last_err = String::new();
     for _ in 0..MAX_ATTEMPTS {
+      #[cfg(target_os = "linux")]
+      updater_6529::appimage::open_partial(part).map_err(|e| DlError::Disk(e.to_string()))?;
       let before = file_size(part);
       if before > size {
         let _ = std::fs::remove_file(part);
@@ -254,6 +257,21 @@ impl Downloader {
             let _ = std::fs::remove_file(part);
             return Err(DlError::Network("an answer for another range".into()));
           }
+          #[cfg(target_os = "linux")]
+          let mut out = {
+            use std::io::Seek;
+            let disk = |e: std::io::Error| DlError::Disk(e.to_string());
+            let mut out = updater_6529::appimage::open_partial(part).map_err(disk)?;
+            if append {
+              if out.seek(std::io::SeekFrom::End(0)).map_err(disk)? != have {
+                return Err(DlError::Disk("the partial download changed".into()));
+              }
+            } else {
+              out.set_len(0).map_err(disk)?;
+            }
+            out
+          };
+          #[cfg(not(target_os = "linux"))]
           let mut out = if append {
             OpenOptions::new().append(true).open(part)
           } else {
@@ -360,17 +378,10 @@ pub fn file_size(p: &Path) -> u64 {
 }
 
 pub fn sha256_file(p: &Path) -> Result<String, DlError> {
-  let mut f = File::open(p).map_err(|e| DlError::Disk(e.to_string()))?;
-  let mut h = sha2::Sha256::new();
-  let mut buf = vec![0u8; 256 * 1024];
-  loop {
-    let n = f.read(&mut buf).map_err(|e| DlError::Disk(e.to_string()))?;
-    if n == 0 {
-      break;
-    }
-    h.update(&buf[..n]);
-  }
-  Ok(crate::updates::hex(&h.finalize()))
+  File::open(p)
+    .and_then(updater_6529::measure)
+    .map(|(_, digest)| digest)
+    .map_err(|e| DlError::Disk(e.to_string()))
 }
 
 /// Size and SHA-256 of a file already downloaded, against the list again

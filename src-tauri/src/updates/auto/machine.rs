@@ -120,6 +120,13 @@ pub struct Ready {
 }
 
 impl Ready {
+  pub fn artifact(&self) -> updater_6529::Artifact<'_> {
+    updater_6529::Artifact {
+      size: self.size,
+      sha256: &self.sha256,
+    }
+  }
+
   pub fn of(version: &str, f: &ReleaseFile) -> Self {
     Ready {
       version: version.to_string(),
@@ -146,6 +153,13 @@ pub struct Tries {
   pub version: String,
   pub sha256: String,
   pub count: u32,
+}
+
+/// Only the restored Windows or macOS app can start this check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryWatch {
+  launches: u32,
+  ready_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +189,14 @@ pub enum Phase {
   },
   /// `to` failed its probation; the installer of `from` was asked to put
   /// it back at `at`.
-  GoingBack { from: String, to: String, at: u64 },
+  GoingBack {
+    from: String,
+    to: String,
+    at: u64,
+    /// Keep the original phase and fields so older releases can read the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    watch: Option<RecoveryWatch>,
+  },
 }
 
 /// The last outcome, shown for `RESULT_SECS`.
@@ -190,6 +211,28 @@ pub struct Outcome {
 
 fn yes() -> bool {
   true
+}
+
+/// A file exchange may outlive the process. Keep both identities until
+/// the running copy passes its startup check and the saved file is gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageUpdate {
+  pub installation: String,
+  pub candidate: Ready,
+  pub previous: Ready,
+  pub rollback_attempts: u32,
+  pub restored: bool,
+  pub retire: bool,
+}
+
+impl ImageUpdate {
+  pub fn files(&self) -> (&Ready, &Ready) {
+    if self.restored {
+      (&self.previous, &self.candidate)
+    } else {
+      (&self.candidate, &self.previous)
+    }
+  }
 }
 
 /// Everything kept on disk (`<app data>/update/auto.json`).
@@ -222,9 +265,11 @@ pub struct State {
   /// The downloaded, checked installer.
   #[serde(default)]
   pub ready: Option<Ready>,
-  /// Windows: the checked installer of the running release, to go back.
+  /// The Windows installer or Linux AppImage kept for recovery.
   #[serde(default)]
   pub way_back: Option<Ready>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub image: Option<ImageUpdate>,
   #[serde(default)]
   pub phase: Phase,
   #[serde(default)]
@@ -244,6 +289,7 @@ impl Default for State {
       refused: Vec::new(),
       ready: None,
       way_back: None,
+      image: None,
       phase: Phase::Idle,
       result: None,
     }
@@ -478,6 +524,13 @@ impl State {
     }
   }
 
+  fn recovery_failed(&mut self, candidate: &str, now: u64) -> Start {
+    self.phase = Phase::Idle;
+    let why = "the previous release also failed its startup check";
+    self.finish("FAILED", candidate, now, why);
+    Start::StuckOnProbation(why.into())
+  }
+
   /// At every start of the app, running `running`.
   pub fn on_start(&mut self, running: &str, now: u64, way_back_at_hand: bool) -> Start {
     self.on_start_with(running, now, way_back_at_hand, true)
@@ -493,27 +546,77 @@ impl State {
     way_back_at_hand: bool,
     list_allows: bool,
   ) -> Start {
-    match self.phase.clone() {
-      Phase::Idle => Start::Nothing,
-      Phase::GoingBack { from, to, at: _ } => {
-        self.phase = Phase::Idle;
+    if let (Phase::GoingBack { from, to, .. }, Some(image)) = (&self.phase, &mut self.image) {
+      if super::policy::same(running, from) && image.previous.version == *from {
+        // The restored AppImage must reach the main page as well. Never
+        // exchange it back for the release that failed.
+        image.restored = true;
         self.ready = None;
         self.way_back = None;
-        if super::policy::same(running, &from) {
-          self.finish(
-            "ROLLED_BACK",
-            &to,
-            now,
-            "it did not start properly, so the release before was installed again",
-          );
-        } else {
-          self.finish(
-            "FAILED",
-            &to,
-            now,
-            "it did not start properly, and going back did not take",
-          );
+        self.phase = Phase::Watching {
+          from: to.clone(),
+          to: from.clone(),
+          sha256: image.previous.sha256.clone(),
+          at: now,
+          back: Back::NotAllowed,
+          launches: 1,
+          ready_at: None,
+        };
+        return Start::Watch;
+      }
+      if super::policy::same(running, to)
+        && image.candidate.version == *to
+        && image.rollback_attempts < MAX_TRIES
+        && !image.restored
+      {
+        // A crash before the exchange leaves the candidate running.
+        // Apply the current list and file checks again before each retry.
+        self.phase = Phase::Watching {
+          from: from.clone(),
+          to: to.clone(),
+          sha256: image.candidate.sha256.clone(),
+          at: now,
+          back: Back::Yes,
+          launches: MAX_LAUNCHES,
+          ready_at: None,
+        };
+      }
+    }
+    match self.phase.clone() {
+      Phase::Idle => Start::Nothing,
+      Phase::GoingBack {
+        from,
+        to,
+        at,
+        watch,
+      } => {
+        self.ready = None;
+        self.way_back = None;
+        if self.image.is_none() && super::policy::same(running, &from) {
+          // The failed release stays refused. A failed recovery must never
+          // trigger another exchange with it.
+          let launches = watch.map_or(0, |w| w.launches);
+          if launches < MAX_LAUNCHES {
+            self.phase = Phase::GoingBack {
+              from,
+              to,
+              at,
+              watch: Some(RecoveryWatch {
+                launches: launches + 1,
+                ready_at: None,
+              }),
+            };
+            return Start::Watch;
+          }
+          return self.recovery_failed(&to, now);
         }
+        self.phase = Phase::Idle;
+        self.finish(
+          "FAILED",
+          &to,
+          now,
+          "it did not start properly, and going back did not take",
+        );
         Start::Nothing
       }
       Phase::Installing {
@@ -578,6 +681,9 @@ impl State {
           };
           return Start::Watch;
         }
+        if self.image.as_ref().is_some_and(|image| image.restored) {
+          return self.recovery_failed(&from, now);
+        }
         // Probation failed.
         self.refuse(Mark {
           version: to.clone(),
@@ -585,11 +691,15 @@ impl State {
         });
         let back = if list_allows { back } else { Back::NotAllowed };
         if back == Back::Yes && way_back_at_hand {
+          if let Some(image) = self.image.as_mut() {
+            image.rollback_attempts = image.rollback_attempts.saturating_add(1);
+          }
           let _ = (sha256, at);
           self.phase = Phase::GoingBack {
             from: from.clone(),
             to,
             at: now,
+            watch: None,
           };
           Start::GoBack { to: from }
         } else {
@@ -610,43 +720,69 @@ impl State {
     }
   }
 
-  /// The way back could not be started: stay on the new release, once.
+  /// An AppImage rollback may have replaced the file before reporting an
+  /// error. Check which release starts next, even after the last attempt.
   pub fn go_back_failed(&mut self, now: u64, why: &str) {
     if let Phase::GoingBack { to, .. } = self.phase.clone() {
-      self.phase = Phase::Idle;
+      if self.image.is_none() {
+        self.phase = Phase::Idle;
+      }
       self.finish("FAILED", &to, now, why);
     }
   }
 
   /// The main page of `running` is ready.
   pub fn web_ready(&mut self, running: &str, now: u64) {
-    if let Phase::Watching { to, ready_at, .. } = &mut self.phase {
-      if super::policy::same(running, to) && ready_at.is_none() {
-        *ready_at = Some(now);
-      }
-    }
+    let ready_at = match &mut self.phase {
+      Phase::Watching { to, ready_at, .. } if super::policy::same(running, to) => ready_at,
+      Phase::GoingBack {
+        from,
+        watch: Some(watch),
+        ..
+      } if super::policy::same(running, from) => &mut watch.ready_at,
+      _ => return,
+    };
+    ready_at.get_or_insert(now);
   }
 
   /// A healthy run of `running` (ready, then `HEALTHY_SECS` up, or a clean
   /// quit after ready): the probation passed. True when it did now.
   pub fn healthy(&mut self, running: &str, now: u64, clean_quit: bool) -> bool {
-    let passed = match &self.phase {
-      Phase::Watching { to, ready_at, .. } => {
-        super::policy::same(running, to)
-          && ready_at.is_some_and(|r| clean_quit || now.saturating_sub(r) >= HEALTHY_SECS)
-      }
-      _ => false,
+    let passed = |version: &str, ready_at: Option<u64>| {
+      super::policy::same(running, version)
+        && ready_at.is_some_and(|r| clean_quit || now.saturating_sub(r) >= HEALTHY_SECS)
     };
-    if passed {
-      let to = running.to_string();
-      self.phase = Phase::Idle;
-      self.ready = None;
-      self.way_back = None;
-      self.seen = None;
-      self.due = None;
-      self.finish("UPDATED", &to, now, "");
+    let rollback = match &self.phase {
+      Phase::GoingBack {
+        from,
+        to,
+        watch: Some(watch),
+        ..
+      } if passed(from, watch.ready_at) => Some(to.clone()),
+      Phase::Watching { to, ready_at, .. } if passed(to, *ready_at) => {
+        self.image.as_mut().and_then(|image| {
+          image.retire = true;
+          image.restored.then(|| image.candidate.version.clone())
+        })
+      }
+      _ => return false,
+    };
+    self.phase = Phase::Idle;
+    self.ready = None;
+    self.way_back = None;
+    self.seen = None;
+    self.due = None;
+    if let Some(failed) = rollback {
+      self.finish(
+        "ROLLED_BACK",
+        &failed,
+        now,
+        "The previous release passed its startup check",
+      );
+    } else {
+      self.finish("UPDATED", running, now, "");
     }
-    passed
+    true
   }
 
   /// Whether the ready installer may install by itself now (at quit).

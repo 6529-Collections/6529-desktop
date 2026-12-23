@@ -1,0 +1,57 @@
+name: Windows Desktop rehearsal
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'src-tauri/**'
+      - 'packaging/windows/**'
+      - 'packaging/lib.sh'
+      - 'packaging/node.pin'
+      - 'dev/fake-web/**'
+      - 'tests/macos/packaged.py'
+      - 'package*.json'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/windows-rehearsal.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nsis:
+    runs-on: windows-2025
+    timeout-minutes: 95
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      AWS_LC_SYS_CMAKE_BUILDER: '0'
+      AWS_LC_SYS_USE_SYSTEM: '0'
+    steps:
+      - name: Require a disposable runner
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub runner' }
+          git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Windows release and rehearsal features
+        working-directory: src-tauri
+        run: |
+          foreach ($features in 'update-feed','auto-install','rehearsal') {
+            cargo test --locked --lib --features $features
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Install the pinned Tauri CLI
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Prepare the published Windows Node runtime from the release pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          source packaging/lib.sh
+          dir='src-tauri/target/qualification'
+          runtime="$(fetch_node win-x64 "$dir/cache")"
+          check_node "$runtime"
+          cp "$runtime" "$dir/node.exe"
+      - name: Check NSIS upgrades, a failed start and manual recovery with the sample site
+        run: ./packaging/windows/qualify.ps1

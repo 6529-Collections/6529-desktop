@@ -222,6 +222,9 @@ pub fn signer_address<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 pub fn receive_return<R: Runtime>(app: &AppHandle<R>, data: &Value) {
   match forwarder(app) {
     Some(f) => {
+      #[cfg(feature = "auto-install")]
+      f.receive_return_guarded(data, super::updater::wallet_call(app));
+      #[cfg(not(feature = "auto-install"))]
       f.receive_return(data);
     }
     None => crate::web_server::log_host(app, "wallet forwarding: not set up, dropped a link"),
@@ -281,9 +284,18 @@ pub async fn wallet_request<R: Runtime>(
 ) -> Result<Value, String> {
   let f = require(&app, &webview)?;
   let request = request.unwrap_or(Value::Null);
-  let response = tauri::async_runtime::spawn_blocking(move || f.request(&request))
-    .await
-    .unwrap_or_else(|_| contract::BridgeResponse::fail(BridgeCode::Failed, "internal"));
+  #[cfg(feature = "auto-install")]
+  let Some(call) = super::updater::wallet_call(&app) else {
+    return Ok(contract::BridgeResponse::fail(BridgeCode::Busy, "update-in-progress").to_value());
+  };
+  let response = tauri::async_runtime::spawn_blocking(move || {
+    // Keep the reservation even if the webview stops waiting for this task.
+    #[cfg(feature = "auto-install")]
+    let _call = call;
+    f.request(&request)
+  })
+  .await
+  .unwrap_or_else(|_| contract::BridgeResponse::fail(BridgeCode::Failed, "internal"));
   Ok(response.to_value())
 }
 

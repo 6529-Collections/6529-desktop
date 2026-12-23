@@ -16,7 +16,7 @@
 //   validator's model (src/updates/auto.rs): checks on a schedule, downloads
 //   after a random wait, checks the file, installs at quit or on "Restart
 //   to update", watches the new release and goes back if it does not run.
-//   getInfo says `supportsInAppUpdates: true`.
+//   getInfo checks whether this installation supports in-app updates.
 
 #[cfg(not(feature = "auto-install"))]
 use serde_json::json;
@@ -48,30 +48,35 @@ fn check_list(
 ) -> Result<crate::updates::check::Verdict, crate::updates::Error> {
   use crate::updates::gate::{checked, Gate};
   use crate::updates::notice::notice;
-  use crate::updates::{channel, feed_url, fetch::check_now, Error, Trust};
+  use crate::updates::{channel, feed_url, fetch, Error, Trust};
   use std::sync::Mutex;
   use tauri::Manager;
   static GATE: Mutex<Gate> = Mutex::new(Gate::new());
-  let answer = checked(&GATE, std::time::Instant::now, || {
-    LAST_FETCH.store(unix_now(), std::sync::atomic::Ordering::Relaxed);
+  let answer = checked(&GATE, std::time::Instant::now, |previous| {
     let current = app.package_info().version.to_string();
-    match app.path().app_data_dir() {
-      // A list is taken only with a verified post-quantum co-signature
-      // (updates::pq, from rc.6); a newer list kept is said in the host log
-      // with the key that verified it.
-      Ok(dir) => check_now(
-        &dir,
-        feed_url(),
-        &Trust::desktop(),
-        &current,
-        channel(),
-        unix_now(),
-        &|line| crate::web_server::log_host(app, &format!("updates: {line}")),
-      ),
-      Err(_) => Err(Error::Storage("no data folder")),
+    let dir = app
+      .path()
+      .app_data_dir()
+      .map_err(|_| Error::Storage("no data folder"))?;
+    let trust = Trust::desktop();
+    if let Some(previous) = previous {
+      return fetch::check_saved(&dir, &trust, &current, channel(), unix_now(), previous);
     }
+    LAST_FETCH.store(unix_now(), std::sync::atomic::Ordering::Relaxed);
+    fetch::check_now(
+      &dir,
+      feed_url(),
+      &trust,
+      &current,
+      channel(),
+      unix_now,
+      &|line| crate::web_server::log_host(app, &format!("updates: {line}")),
+    )
   });
   if emit {
+    #[cfg(feature = "auto-install")]
+    let n = auto::with_updater(app, |u| u.notice(&answer)).unwrap_or_else(|| notice(&answer));
+    #[cfg(not(feature = "auto-install"))]
     let n = notice(&answer);
     if let Err(e) = app.emit(n.event, n.payload) {
       eprintln!("[updater] could not send the answer: {e}");
@@ -81,7 +86,7 @@ fn check_list(
 }
 
 /// When the list was last really fetched (Unix seconds; 0: not yet). A
-/// check inside the gate's interval reuses that answer, so "Checked ..."
+/// check inside the gate's interval uses the list on disk, so "Checked ..."
 /// says this time, not the time of the request (seen in the macOS
 /// rehearsal: "Check now" showed the click's time for a list read minutes
 /// before).
@@ -164,10 +169,10 @@ pub fn updater_set_busy(busy: bool, reason: Option<String>) -> Result<(), String
 #[cfg(feature = "auto-install")]
 pub use auto::*;
 
-/// Start-up work for this module. Called once from `bridge::setup`.
+/// Start scheduled checks only when the regular bridge starts.
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   #[cfg(feature = "auto-install")]
-  auto::setup(app);
+  auto::schedule(app.clone());
   #[cfg(not(feature = "auto-install"))]
   let _ = app;
   Ok(())
@@ -249,8 +254,21 @@ pub fn on_exit(app: &AppHandle) {
   let _ = app;
 }
 
-/// Whether this build installs its own updates (getInfo).
-pub const SUPPORTS_IN_APP_UPDATES: bool = cfg!(feature = "auto-install");
+/// Unpacked binaries and shared or read-only folders use the download page.
+pub fn supports_in_app_updates() -> bool {
+  #[cfg(all(feature = "auto-install", target_os = "linux", target_arch = "x86_64"))]
+  {
+    crate::updates::auto::linux::running()
+      .is_ok_and(|path| updater_6529::appimage::AppImage::inspect(&path).is_ok())
+  }
+  #[cfg(not(all(feature = "auto-install", target_os = "linux", target_arch = "x86_64")))]
+  {
+    cfg!(all(
+      feature = "auto-install",
+      any(windows, target_os = "macos")
+    ))
+  }
+}
 
 #[cfg(feature = "auto-install")]
 mod auto {
@@ -266,7 +284,7 @@ mod auto {
   use crate::updates::{feed_url, pq, Trust};
   use serde_json::{json, Value};
   use std::sync::atomic::{AtomicBool, Ordering};
-  use std::sync::Mutex;
+  use std::sync::{Arc, Mutex};
   use std::time::{Duration, Instant};
   use tauri::{AppHandle, Emitter, Manager};
 
@@ -288,8 +306,85 @@ mod auto {
     downloading: Mutex<Option<(u64, u64)>>,
     last: Mutex<LastCheck>,
     last_user: Mutex<Option<Instant>>,
-    /// The page's work in flight (`setBusy`): "Restart to update" waits.
-    work: Mutex<Option<String>>,
+    work: Arc<Mutex<Work>>,
+  }
+
+  /// A wallet request can be reading its profile before it appears in
+  /// the forwarder's status. Reserve the whole call, including that read.
+  #[derive(Default)]
+  struct Work {
+    page: Option<String>,
+    wallet: usize,
+    restarting: bool,
+  }
+
+  impl Work {
+    fn can_restart(&self, relaunch: bool) -> Result<(), String> {
+      if self.restarting {
+        return Err("Desktop is already installing an update.".into());
+      }
+      if self.wallet > 0 {
+        return Err("Finish or cancel the wallet request before restarting Desktop.".into());
+      }
+      if relaunch {
+        if let Some(why) = &self.page {
+          return Err(format!("{why}. Finish it, then restart to update."));
+        }
+      }
+      Ok(())
+    }
+
+    fn reserve(&mut self, relaunch: bool) -> Result<(), String> {
+      self.can_restart(relaunch)?;
+      self.restarting = true;
+      Ok(())
+    }
+  }
+
+  struct WalletCall(Arc<Mutex<Work>>);
+
+  impl WalletCall {
+    fn begin(work: &Arc<Mutex<Work>>) -> Option<Self> {
+      let mut state = work.lock().unwrap_or_else(|p| p.into_inner());
+      if state.restarting {
+        return None;
+      }
+      state.wallet += 1;
+      Some(Self(work.clone()))
+    }
+  }
+
+  impl Drop for WalletCall {
+    fn drop(&mut self) {
+      self.0.lock().unwrap_or_else(|p| p.into_inner()).wallet -= 1;
+    }
+  }
+
+  pub(crate) fn wallet_call<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<impl Send + 'static> {
+    WalletCall::begin(&app.try_state::<Rt>()?.work)
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_wallet_reservation() -> (impl Send + 'static, impl Fn() -> bool) {
+    let work = Arc::new(Mutex::new(Work::default()));
+    let call = WalletCall::begin(&work).unwrap();
+    (call, move || work.lock().unwrap().can_restart(true).is_ok())
+  }
+
+  #[test]
+  fn restart_and_wallet_admission_exclude_each_other() {
+    let work = Arc::new(Mutex::new(Work::default()));
+    let call = WalletCall::begin(&work).unwrap();
+    assert!(work.lock().unwrap().reserve(true).is_err());
+    assert!(work.lock().unwrap().reserve(false).is_err());
+    drop(call);
+    work.lock().unwrap().page = Some("Uploading".into());
+    assert!(work.lock().unwrap().reserve(true).is_err());
+    work.lock().unwrap().page = None;
+    work.lock().unwrap().reserve(true).unwrap();
+    assert!(WalletCall::begin(&work).is_none());
+    work.lock().unwrap().restarting = false;
+    assert!(WalletCall::begin(&work).is_some());
   }
 
   fn rt(app: &AppHandle) -> Option<tauri::State<'_, Rt>> {
@@ -343,7 +438,17 @@ mod auto {
         Err(_) => Box::new(Unsupported),
       }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+      use crate::updates::auto::linux::{running, LinuxSwap};
+      let _ = app;
+      Box::new(LinuxSwap(running()))
+    }
+    #[cfg(not(any(
+      windows,
+      target_os = "macos",
+      all(target_os = "linux", target_arch = "x86_64")
+    )))]
     {
       let _ = app;
       Box::new(crate::updates::auto::apply::Unsupported)
@@ -353,7 +458,7 @@ mod auto {
   static OS: Os = Os;
 
   /// Runs `f` with this app's updater.
-  fn with_updater<T>(app: &AppHandle, f: impl FnOnce(&Updater<'_>) -> T) -> Option<T> {
+  pub(super) fn with_updater<T>(app: &AppHandle, f: impl FnOnce(&Updater<'_>) -> T) -> Option<T> {
     let dir = app.path().app_data_dir().ok()?;
     let local = app.path().app_local_data_dir().ok()?;
     let apply = applier(app);
@@ -519,7 +624,13 @@ mod auto {
       }
       Some(Outcome::Waiting(t)) => log(app, &format!("download due at {t}")),
       Some(Outcome::Nothing(why)) if user => {
-        let _ = app.emit("update-error", json!({ "message": why, "kind": "refused" }));
+        // The check already reported a locally refused file or a list error.
+        let reported = with_updater(app, |u| {
+          u.notice(answer).event == crate::updates::notice::ERROR
+        });
+        if reported != Some(true) {
+          let _ = app.emit("update-error", json!({ "message": why, "kind": "refused" }));
+        }
       }
       Some(Outcome::Nothing(_)) => {}
       None => {}
@@ -536,7 +647,7 @@ mod auto {
   /// the validator fetches nothing then). A download due before the next
   /// check wakes the schedule at its time (an urgent release downloads
   /// within 30 minutes, not at the next hourly check).
-  fn schedule(app: AppHandle) {
+  pub(super) fn schedule(app: AppHandle) {
     std::thread::Builder::new()
       .name("updates".into())
       .spawn(move || {
@@ -572,7 +683,9 @@ mod auto {
       .ok();
   }
 
-  pub fn setup(app: &AppHandle) {
+  /// Run before opening profiles, accepting wallet requests or starting
+  /// services. Only a successful rollback hands startup to another release.
+  pub(crate) fn recover(app: &AppHandle) -> bool {
     app.manage(Rt::default());
     #[cfg(feature = "rehearsal")]
     log(app, crate::updates::REHEARSAL_MARK);
@@ -591,28 +704,41 @@ mod auto {
       );
       std::process::exit(3);
     }
+    finish_recovery(&app.state::<Rt>().work, started, |line| log(app, line))
+  }
+
+  fn finish_recovery(
+    work: &Mutex<Work>,
+    started: Option<Result<bool, String>>,
+    log: impl Fn(&str),
+  ) -> bool {
     match started {
       Some(Ok(true)) => {
-        log(app, "the new release did not run properly: going back");
-        // Nothing else has started yet (bridge::setup runs before the web
-        // server, the window and the engine): on Windows quit now, so the
-        // installer of the release before does not wait behind a window
-        // and a Node server that are about to start.
-        #[cfg(not(target_os = "macos"))]
-        std::process::exit(0);
-        #[cfg(target_os = "macos")]
-        {
-          let app2 = app.clone();
-          std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            quit_for_install(&app2);
-          });
-        }
+        work.lock().unwrap_or_else(|p| p.into_inner()).restarting = true;
+        log("the new release did not run properly: going back");
+        true
       }
-      Some(Err(e)) => log(app, &format!("going back failed: {e}")),
-      _ => {}
+      Some(Err(e)) => {
+        log(&format!("going back failed: {e}"));
+        false
+      }
+      _ => false,
     }
-    schedule(app.clone());
+  }
+
+  #[test]
+  fn only_a_successful_rollback_blocks_new_work_at_startup() {
+    for (started, restored) in [
+      (None, false),
+      (Some(Ok(false)), false),
+      (Some(Err("could not restore".into())), false),
+      (Some(Ok(true)), true),
+    ] {
+      let work = Arc::new(Mutex::new(Work::default()));
+      assert_eq!(finish_recovery(&work, started, |_| {}), restored);
+      assert_eq!(WalletCall::begin(&work).is_none(), restored);
+      assert_eq!(work.lock().unwrap().can_restart(true).is_err(), restored);
+    }
   }
 
   pub fn web_ready(app: &AppHandle, generation: u64) {
@@ -629,7 +755,7 @@ mod auto {
       let healthy = with_updater(&app2, |u| u.healthy(unix_now(), false));
       drop(page);
       if healthy == Some(true) {
-        log(&app2, "the new release runs properly");
+        log(&app2, "the running release passed its startup check");
         emit_state(&app2);
       }
       // By now an installer that started this app has finished.
@@ -649,7 +775,7 @@ mod auto {
       }
       if u.load().installs_by_itself(now) {
         if let Some(held) = held_list(app) {
-          match u.install(&held.feed, now, false) {
+          match install(app, u, &held, now, false) {
             Ok(v) => {
               pq_said(app, &held);
               log(app, &format!("installing {v} at quit"));
@@ -662,7 +788,7 @@ mod auto {
   }
 
   /// Windows: quit so the installer can replace the app (it starts it
-  /// again). macOS: the new app is in place: start it.
+  /// again). On macOS and Linux the new program already occupies the old path.
   ///
   /// Windows, if the quit is slow or stuck (6529bot review of PR #2): the
   /// installer (`/P` here, `/S` at quit) does not wait for it. Tauri's NSIS
@@ -674,7 +800,9 @@ mod auto {
   fn quit_for_install(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     app.restart();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    app.exit(tauri::RESTART_EXIT_CODE);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     app.exit(0);
   }
 
@@ -701,25 +829,53 @@ mod auto {
     Ok(())
   }
 
-  /// `window.updater.installUpdate()` ("Restart to update"). Off the main
-  /// thread. Refused while a wallet signature request is open (R47:
-  /// Desktop's safe gap).
-  #[tauri::command(async)]
-  pub fn updater_install(app: AppHandle) -> Result<(), String> {
-    user_gap(&app)?;
-    if crate::bridge::wallet::signature_pending(&app) {
+  fn install(
+    app: &AppHandle,
+    u: &Updater<'_>,
+    held: &Held,
+    now: u64,
+    relaunch: bool,
+  ) -> Result<String, String> {
+    let r = rt(app).ok_or("Desktop is still starting")?;
+    let work = || r.work.lock().unwrap_or_else(|p| p.into_inner());
+    work().can_restart(relaunch)?;
+    if crate::bridge::wallet::signature_pending(app) {
       return Err(
         "A signature request is open. Finish or cancel it, then restart to update.".into(),
       );
     }
-    if let Some(r) = rt(&app) {
-      if let Some(why) = r.work.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-        return Err(format!("{why}. Finish it, then restart to update."));
-      }
+    let mut reserved = false;
+    let result = u.install_if(
+      &held.feed,
+      now,
+      relaunch,
+      || {
+        let latest = held_list(app)
+          .ok_or("Desktop could not verify the release list. Check for updates again.")?;
+        if latest.json != held.json {
+          return Err("The release list changed. Check for updates again.".into());
+        }
+        Ok((latest.feed, unix_now()))
+      },
+      || {
+        work().reserve(relaunch)?;
+        reserved = true;
+        Ok(())
+      },
+    );
+    if reserved && result.is_err() {
+      work().restarting = false;
     }
+    result
+  }
+
+  /// Keep new wallet requests out until the host quits after installation.
+  #[tauri::command(async)]
+  pub fn updater_install(app: AppHandle) -> Result<(), String> {
+    user_gap(&app)?;
     let held = held_list(&app).ok_or("no release list is held")?;
     let out =
-      with_updater(&app, |u| u.install(&held.feed, unix_now(), true)).ok_or("no data folder")?;
+      with_updater(&app, |u| install(&app, u, &held, unix_now(), true)).ok_or("no data folder")?;
     match out {
       Ok(v) => {
         pq_said(&app, &held);
@@ -751,7 +907,11 @@ mod auto {
   ) -> Result<(), String> {
     let r = rt(&app).ok_or("not ready")?;
     let why = busy.then(|| busy_reason(reason.as_deref()));
-    *r.work.lock().unwrap_or_else(|p| p.into_inner()) = why;
+    let mut work = r.work.lock().unwrap_or_else(|p| p.into_inner());
+    if busy && work.restarting {
+      return Err("Desktop is installing an update. Wait for it to restart.".into());
+    }
+    work.page = why;
     Ok(())
   }
 

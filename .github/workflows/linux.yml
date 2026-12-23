@@ -40,12 +40,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the shared updater source
+        working-directory: .
+        run: python3 -IB crates/updater-6529/verify.py
       - name: Install the Linux build dependencies
         working-directory: .
         run: |
           sudo apt-get update
           # shellcheck disable=SC2086 # a word list
-          sudo apt-get install -y --no-install-recommends $LINUX_BUILD_DEPS gnome-keyring dbus
+          sudo apt-get install -y --no-install-recommends $LINUX_BUILD_DEPS gnome-keyring dbus squashfs-tools
       - name: Read the pinned Node version
         id: node
         working-directory: .
@@ -56,6 +59,20 @@ jobs:
           package-manager-cache: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+      - name: Test the shared updater and AppImage recovery
+        working-directory: crates/updater-6529
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/updater-target
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all-features
+          # The test verifies the pinned runtime digest before launching the two images.
+          export APPIMAGE_RUNTIME="$RUNNER_TEMP/runtime-x86_64"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+            --output "$APPIMAGE_RUNTIME"
+          APPIMAGE_EXTRACT_AND_RUN=1 cargo test --locked --all-features --test runtime -- --ignored --exact round_trip
       - name: Bridge script tests
         working-directory: .
         run: node --test tests/bridge/*.test.mjs
@@ -101,6 +118,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the shared updater source
+        run: python3 -IB crates/updater-6529/verify.py
       # GStreamer plugins: bundleMediaFramework copies the build machine's
       # into the AppImage (base, good, bad, libav: H.264/AAC through FFmpeg).
       - name: Install the Linux build, bundling and test dependencies

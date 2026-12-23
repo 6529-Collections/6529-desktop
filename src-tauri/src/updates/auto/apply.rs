@@ -27,21 +27,64 @@
 //   it can't write: the user is told to move it to Applications.
 
 use std::path::Path;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use std::path::PathBuf;
+
+/// A verified list supplies both files for an AppImage exchange.
+pub type Pair<'a> = (updater_6529::Artifact<'a>, updater_6529::Artifact<'a>);
 
 pub trait Apply: Send + Sync {
   /// Whether this installed copy can update itself (where it runs from).
   fn can_install(&self) -> Result<(), String>;
+  fn verify_source(&self, _plan: &super::policy::Plan) -> Result<(), String> {
+    Ok(())
+  }
+  /// These two probes only drive the page. Downloads, readiness events,
+  /// installation and recovery always check the files independently.
+  fn source_status(&self, plan: &super::policy::Plan) -> Result<(), String> {
+    self.verify_source(plan)
+  }
+  fn download_status(&self, path: &Path, ready: &super::machine::Ready) -> bool {
+    super::download::still_matches(path, ready.size, &ready.sha256)
+  }
+  fn verify_running(&self, _running: &super::machine::Ready) -> Result<(), String> {
+    Ok(())
+  }
+  /// A macOS exchange can leave either release at the installed path.
+  fn verify_bundle(&self, _version: &str) -> Result<(), String> {
+    Ok(())
+  }
+  fn installation_id(&self) -> Option<String> {
+    None
+  }
+  fn confirmed(&self, _files: Pair<'_>) -> Result<(), String> {
+    Ok(())
+  }
   /// Installs `installer` (checked) as release `version`; `relaunch`
   /// starts the app again afterwards. On Windows the app must quit right
   /// after this returns Ok.
-  fn install(&self, installer: &Path, version: &str, relaunch: bool) -> Result<(), String>;
+  fn install(
+    &self,
+    installer: &Path,
+    plan: &super::policy::Plan,
+    relaunch: bool,
+    permitted: &mut dyn FnMut() -> bool,
+  ) -> Result<(), String>;
   /// Puts release `version` back: on Windows from its checked installer
   /// `installer`; on macOS from the app kept by the last install.
-  fn go_back(&self, installer: Option<&Path>, version: &str) -> Result<(), String>;
+  fn go_back(
+    &self,
+    installer: Option<&Path>,
+    version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> Result<(), String>;
   /// Whether the way back to `version` is at hand.
-  fn way_back_at_hand(&self, installer: Option<&Path>, version: &str) -> bool;
+  fn way_back_at_hand(
+    &self,
+    installer: Option<&Path>,
+    version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> bool;
   /// At start: removes what an install cut short left behind.
   fn repair(&self) -> Result<(), String> {
     Ok(())
@@ -91,16 +134,35 @@ impl Apply for Nsis {
     Ok(())
   }
 
-  fn install(&self, installer: &Path, _version: &str, relaunch: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    installer: &Path,
+    _plan: &super::policy::Plan,
+    relaunch: bool,
+    permitted: &mut dyn FnMut() -> bool,
+  ) -> Result<(), String> {
+    if !permitted() {
+      return Err("Desktop paused the update".into());
+    }
     Self::spawn(installer, relaunch)
   }
 
-  fn go_back(&self, installer: Option<&Path>, _version: &str) -> Result<(), String> {
+  fn go_back(
+    &self,
+    installer: Option<&Path>,
+    _version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> Result<(), String> {
     let installer = installer.ok_or("the release before has no installer kept")?;
     Self::spawn(installer, true)
   }
 
-  fn way_back_at_hand(&self, installer: Option<&Path>, _version: &str) -> bool {
+  fn way_back_at_hand(
+    &self,
+    installer: Option<&Path>,
+    _version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> bool {
     installer.is_some_and(Path::is_file)
   }
 }
@@ -143,14 +205,72 @@ mod mac_rename {
   }
 }
 
+#[cfg(any(target_os = "macos", test))]
+const PREVIOUS: &str = ".6529 Desktop previous.app";
+
+/// A replacement can have a different owner. The current app's owner
+/// cannot tell us where its predecessor was saved.
+#[cfg(any(target_os = "macos", test))]
+fn recovery_slot(
+  app: &Path,
+  private: &Path,
+  version: &str,
+  mut verified: impl FnMut(&Path, &str) -> bool,
+) -> Result<PathBuf, String> {
+  let sibling = app.with_file_name(PREVIOUS);
+  let private = private.join(PREVIOUS);
+  if app == sibling || app == private {
+    return Err("Open the installed copy of Desktop.".into());
+  }
+  match (
+    verified(&private, version),
+    sibling != private && verified(&sibling, version),
+  ) {
+    (true, false) => Ok(private),
+    (false, true) => Ok(sibling),
+    (false, false) => Err(format!(
+      "Could not verify a saved copy of Desktop {version}."
+    )),
+    (true, true) => Err(format!(
+      "Two saved copies match Desktop {version}. Reinstall Desktop manually."
+    )),
+  }
+}
+
+#[test]
+fn a_mac_update_can_change_owners_without_losing_the_previous_app() {
+  let live = Path::new("Applications/6529 Desktop.app");
+  let apps = Path::new("work/apps");
+  let sibling = live.with_file_name(PREVIOUS);
+  let private = apps.join(PREVIOUS);
+  let find = |saved: &Path, other: &str| {
+    recovery_slot(live, apps, "1.0.0", |path, expected| {
+      let got = if path == saved { "1.0.0" } else { other };
+      got == expected
+    })
+  };
+  assert_eq!(find(&sibling, "0.9.0").unwrap(), sibling);
+  assert_eq!(find(&private, "0.9.0").unwrap(), private);
+  assert!(find(&sibling, "1.0.0").is_err());
+  assert!(recovery_slot(live, apps, "1.0.0", |_, _| false).is_err());
+  assert!(recovery_slot(&sibling, apps, "1.0.0", |_, _| true).is_err());
+}
+
 #[cfg(target_os = "macos")]
 impl MacSwap {
   const APP: &'static str = "6529 Desktop.app";
 
   fn installed() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    super::osverify::macos::bundle_of(&exe)
-      .ok_or_else(|| "this program is not inside an app".into())
+    // After an exchange the running executable can be in the recovery slot.
+    // Keep the path from startup until a new process takes over.
+    static APP: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    APP
+      .get_or_init(|| {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        super::osverify::macos::bundle_of(&exe)
+          .ok_or_else(|| "this program is not inside an app".into())
+      })
+      .clone()
   }
 
   /// Where the incoming and the kept copies live: the app's private
@@ -182,14 +302,18 @@ impl MacSwap {
     }
   }
 
-  /// The release before, kept for the way back.
-  fn previous(&self, app: &Path) -> PathBuf {
-    self.holder(app).join(".6529 Desktop previous.app")
-  }
-
-  /// The new app while it is copied and checked.
-  fn incoming(&self, app: &Path) -> PathBuf {
-    self.holder(app).join(".6529 Desktop update.app")
+  fn recovery(
+    &self,
+    app: &Path,
+    version: &str,
+    check: impl Fn(&Path, &str) -> Result<(), String>,
+  ) -> Result<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
+    let volume = std::fs::metadata(app).map_err(|e| e.to_string())?.dev();
+    recovery_slot(app, &self.staging.join("apps"), version, |p, expected| {
+      std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.dev() == volume)
+        && check(p, expected).is_ok()
+    })
   }
 
   /// An app's CFBundleShortVersionString.
@@ -231,6 +355,10 @@ impl MacSwap {
 
 #[cfg(target_os = "macos")]
 impl Apply for MacSwap {
+  fn verify_bundle(&self, version: &str) -> Result<(), String> {
+    super::osverify::macos::check_app(&Self::installed()?, version)
+  }
+
   fn can_install(&self) -> Result<(), String> {
     let app = Self::installed()?;
     let s = app.to_string_lossy();
@@ -257,41 +385,55 @@ impl Apply for MacSwap {
 
   /// Older builds could leave the last working app under the incoming name.
   fn repair(&self) -> Result<(), String> {
-    let mnt = self.staging.join("mnt");
-    if mnt.is_dir() {
-      let _ = Self::run(
-        "/usr/bin/hdiutil",
-        &["detach".as_ref(), "-force".as_ref(), mnt.as_os_str()],
-      );
-    }
+    use super::osverify::macos::check_app;
     let app = Self::installed()?;
-    let incoming = self.incoming(&app);
-    // A partial legacy copy never blocks a start or a new install. Its path
-    // is retired. Keep it untouched if we cannot identify it or if the
-    // previous slot is already occupied.
-    let previous = self.previous(&app);
+    let holder = self.holder(&app);
+    let incoming = holder.join(".6529 Desktop update.app");
+    // A legacy copy must not replace an existing backup or create a
+    // second match for the same release in the other folder.
+    let previous = holder.join(PREVIOUS);
     if incoming.try_exists().map_err(|e| e.to_string())?
       && !previous.try_exists().map_err(|e| e.to_string())?
-      && Self::version_of(&incoming)
-        .is_some_and(|v| super::osverify::macos::check_app(&incoming, &v).is_ok())
+      && Self::version_of(&incoming).is_some_and(|v| {
+        check_app(&incoming, &v).is_ok() && self.recovery(&app, &v, check_app).is_err()
+      })
     {
       std::fs::rename(&incoming, &previous).map_err(|e| e.to_string())?;
     }
     Ok(())
   }
 
-  fn install(&self, dmg: &Path, version: &str, _relaunch: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    dmg: &Path,
+    plan: &super::policy::Plan,
+    _relaunch: bool,
+    permitted: &mut dyn FnMut() -> bool,
+  ) -> Result<(), String> {
+    let version = plan.version.as_str();
     use super::osverify::macos::check_app;
     self.can_install()?;
     self.repair()?;
     let app = Self::installed()?;
-    let mnt = self.staging.join("mnt");
-    let _ = Self::run(
-      "/usr/bin/hdiutil",
-      &["detach".as_ref(), "-force".as_ref(), mnt.as_os_str()],
-    );
-    std::fs::create_dir_all(&mnt).map_err(|e| e.to_string())?;
-    Self::run(
+    // This scratch path never holds a running or recovery app, even after
+    // a crash. Older releases used the incoming path for both roles.
+    let holder = self.holder(&app);
+    let new = holder.join(".6529 Desktop copying.app");
+    if new.try_exists().map_err(|e| e.to_string())? {
+      std::fs::remove_dir_all(&new).map_err(|e| e.to_string())?;
+    }
+    // A previous attempt may have left another image mounted. Use a
+    // private directory and detach only the image mounted by this call.
+    let stamp = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .unwrap_or_default()
+      .as_nanos();
+    let mnt = self
+      .staging
+      .join(format!("mount-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&self.staging).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&mnt).map_err(|e| e.to_string())?;
+    if let Err(error) = Self::run(
       "/usr/bin/hdiutil",
       &[
         "attach".as_ref(),
@@ -302,50 +444,155 @@ impl Apply for MacSwap {
         mnt.as_os_str(),
         dmg.as_os_str(),
       ],
-    )?;
-    // This scratch path never holds a running or recovery app, even after
-    // a crash. Older releases used the incoming path for both roles.
-    let new = self.holder(&app).join(".6529 Desktop copying.app");
-    if new.try_exists().map_err(|e| e.to_string())? {
-      std::fs::remove_dir_all(&new).map_err(|e| e.to_string())?;
+    ) {
+      let _ = std::fs::remove_dir(&mnt);
+      return Err(error);
     }
     let copied = (|| {
       let inside = mnt.join(Self::APP);
       check_app(&inside, version)?;
       Self::run("/usr/bin/ditto", &[inside.as_os_str(), new.as_os_str()])
     })();
-    let _ = Self::run("/usr/bin/hdiutil", &["detach".as_ref(), mnt.as_os_str()]);
-    if let Err(e) = copied.and_then(|_| check_app(&new, version)) {
-      let _ = std::fs::remove_dir_all(&new);
-      return Err(e);
-    }
-    // Put the checked replacement in the recovery slot before the exchange.
-    // A crash after the swap leaves the old app at its permanent name.
-    let old = Self::version_of(&app).ok_or("Could not read the installed version")?;
-    check_app(&app, &old)?;
-    let prev = self.previous(&app);
-    if prev.try_exists().map_err(|e| e.to_string())? {
-      std::fs::remove_dir_all(&prev).map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(&new, &prev).map_err(|e| e.to_string())?;
-    checked_swap(&app, &prev, version, &old, mac_rename::exchange, check_app)
+    let prev = holder.join(PREVIOUS);
+    stage_mac_copy(
+      &mnt,
+      &new,
+      &prev,
+      || Self::run("/usr/bin/hdiutil", &["detach".as_ref(), mnt.as_os_str()]),
+      || {
+        copied?;
+        check_app(&new, version)?;
+        self.verify_bundle(&plan.from)?;
+        if !permitted() {
+          return Err("Desktop paused the update".into());
+        }
+        Ok(())
+      },
+    )?;
+    checked_swap(
+      &app,
+      &prev,
+      version,
+      &plan.from,
+      mac_rename::exchange,
+      check_app,
+    )
   }
 
-  fn go_back(&self, _installer: Option<&Path>, version: &str) -> Result<(), String> {
+  fn go_back(
+    &self,
+    _installer: Option<&Path>,
+    version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> Result<(), String> {
     use super::osverify::macos::check_app;
     let app = Self::installed()?;
-    let prev = self.previous(&app);
+    let prev = self.recovery(&app, version, check_app)?;
     let old = Self::version_of(&app).ok_or("Could not read the installed version")?;
     checked_swap(&app, &prev, version, &old, mac_rename::exchange, check_app)?;
     let _ = std::fs::remove_dir_all(&prev);
     Ok(())
   }
 
-  fn way_back_at_hand(&self, _installer: Option<&Path>, version: &str) -> bool {
+  fn way_back_at_hand(
+    &self,
+    _installer: Option<&Path>,
+    version: &str,
+    _files: Option<Pair<'_>>,
+  ) -> bool {
     Self::installed()
-      .map(|app| self.previous(&app))
-      .is_ok_and(|p| super::osverify::macos::check_app(&p, version).is_ok())
+      .and_then(|app| self.recovery(&app, version, super::osverify::macos::check_app))
+      .is_ok()
   }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn stage_mac_copy(
+  mount: &Path,
+  new: &Path,
+  prev: &Path,
+  mut detach: impl FnMut() -> Result<(), String>,
+  verify: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+  // The copy is independent of the read-only image. A busy volume is
+  // a cleanup issue and must not use up an installation attempt.
+  let detached = detach().or_else(|_| {
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    detach()
+  });
+  if detached.is_ok() {
+    let _ = std::fs::remove_dir(mount);
+  } else {
+    eprintln!("[updater] could not eject the update disk image");
+  }
+
+  // Put the checked replacement in the recovery slot before the exchange.
+  // A crash after the swap leaves the old app at its permanent name.
+  verify()
+    .and_then(|_| {
+      if prev.try_exists().map_err(|e| e.to_string())? {
+        std::fs::remove_dir_all(prev).map_err(|e| e.to_string())?;
+      }
+      std::fs::rename(new, prev).map_err(|e| e.to_string())
+    })
+    .inspect_err(|_| {
+      let _ = std::fs::remove_dir_all(new);
+    })
+}
+
+#[test]
+fn a_busy_mac_volume_does_not_reject_a_copy_or_skip_verification() {
+  use std::fs;
+  let root = std::env::temp_dir().join(format!("desktop-mac-stage-{}", std::process::id()));
+  fs::create_dir(&root).unwrap();
+  let mount = root.join("mount");
+  let new = root.join("copying.app");
+  let prev = root.join(PREVIOUS);
+  fs::create_dir(&mount).unwrap();
+  fs::create_dir(&new).unwrap();
+  fs::write(new.join("version"), "first").unwrap();
+  let mut attempts = 0;
+  let mut checked = false;
+  stage_mac_copy(
+    &mount,
+    &new,
+    &prev,
+    || {
+      attempts += 1;
+      Err("busy".into())
+    },
+    || {
+      checked = true;
+      Ok(())
+    },
+  )
+  .unwrap();
+  assert_eq!(attempts, 2);
+  assert!(checked && mount.is_dir() && !new.exists());
+
+  fs::create_dir(&new).unwrap();
+  fs::write(new.join("version"), "second").unwrap();
+  let mut attempts = 0;
+  let error = stage_mac_copy(
+    &mount,
+    &new,
+    &prev,
+    || {
+      attempts += 1;
+      if attempts == 1 {
+        Err("busy".into())
+      } else {
+        Ok(())
+      }
+    },
+    || Err("installed bundle failed verification".into()),
+  )
+  .unwrap_err();
+  assert_eq!(error, "installed bundle failed verification");
+  assert_eq!(attempts, 2);
+  assert!(!mount.exists() && !new.exists());
+  assert_eq!(fs::read_to_string(prev.join("version")).unwrap(), "first");
+  fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -415,13 +662,23 @@ impl Apply for Unsupported {
   fn can_install(&self) -> Result<(), String> {
     Err("this system has no automatic updates".into())
   }
-  fn install(&self, _: &Path, _: &str, _: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    _: &Path,
+    _: &super::policy::Plan,
+    _: bool,
+    _: &mut dyn FnMut() -> bool,
+  ) -> Result<(), String> {
     self.can_install()
   }
-  fn go_back(&self, _: Option<&Path>, _: &str) -> Result<(), String> {
+  fn go_back(&self, _: Option<&Path>, _: &str, _files: Option<Pair<'_>>) -> Result<(), String> {
     self.can_install()
   }
-  fn way_back_at_hand(&self, _: Option<&Path>, _: &str) -> bool {
+  fn way_back_at_hand(&self, _: Option<&Path>, _: &str, _files: Option<Pair<'_>>) -> bool {
     false
   }
 }
+
+#[cfg(all(target_os = "macos", test))]
+#[path = "macos_qualification.rs"]
+mod macos_qualification;

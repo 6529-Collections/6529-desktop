@@ -918,16 +918,34 @@ def refuse_rehearsal_build(release_dir):
                 tail = block[-overlap:]
 
 
+def keep_appimages(prev, feed):
+    """Linux checks the running AppImage against its record before updating.
+    Recovery also needs the previous AppImage's exact record."""
+    now = {r["version"]: r for r in feed["releases"]}
+    for release in prev["releases"]:
+        version = release["version"]
+        if version not in now:
+            continue
+        files = {f["name"]: f for f in now[version]["files"]}
+        for old in release["files"]:
+            name = old["name"]
+            if not name.endswith(".AppImage"):
+                continue
+            new = files.get(name)
+            if new is None or new["size"] != old["size"] or new["sha256"] != old["sha256"]:
+                die(f"Keep the original AppImage record for {version}, including the size and SHA-256 of {name}")
+
+
 def keep_go_back(prev, feed, withdrawn=()):
-    """A production list keeps what going back needs (review note 14): every
-    release of the previous list still listed keeps its installers, and the
-    previous list's newest release stays unless it is withdrawn."""
+    """Retained releases keep their installers. The newest release stays
+    unless the publisher withdraws it."""
     if not prev:
         return
     now = {r["version"]: r for r in feed["releases"]}
     newest = prev["releases"][0]["version"] if prev["releases"] else None
     if newest and newest not in now and newest not in withdrawn:
         die(f"the new list drops {newest}, the release running computers may go back to; withdraw it explicitly")
+    keep_appimages(prev, feed)
     for r in prev["releases"]:
         if r["version"] not in now:
             continue
@@ -1458,6 +1476,8 @@ def cmd_check_transition(args):
             return {k: v for k, v in feed.items() if k not in ("sequence", "published")}
         if content(old) != content(new):
             die("the served list has no post-quantum co-signature: re-sign it unchanged first")
+    if not REHEARSAL_MODE:
+        keep_appimages(old, new)
     print(f"verified transition: sequence {old['sequence']} -> {new['sequence']}")
 
 

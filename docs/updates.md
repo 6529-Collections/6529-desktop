@@ -22,21 +22,40 @@ installer and carry no unsafe flag. A list more than 30 days old or more
 than one day ahead of the computer clock cannot recommend a release.
 These rules also cover manual Linux downloads.
 
+During a session, Desktop fetches the release list at most once every ten
+minutes. Check for updates can reuse that answer. Restart and quit verify
+the signed list on disk again. If the publisher withdraws a version or marks
+it unsafe, a computer can still install it until it receives the newer list
+or the stored list expires.
+
 If Desktop cannot read its update settings, it pauses automatic installs.
 Windows verifies the recovery installer before offering a restart when
 an update supports rollback. On macOS the exchange keeps the previous app
 in place for recovery. Desktop checks the app again after either exchange.
 
-A new installation stays under observation until the main page loads and
-the website registers its navigation controls. A clean quit after that
-point or two minutes on the working page complete the check.
+Desktop checks startup after an update and after restoring a previous
+release. The main page must load and the website must register its
+navigation controls. A clean quit after that point or two minutes on the
+working page complete the check.
+
+When a rollback succeeds, the failed version hands control to the saved
+copy before opening the wallet, website or engine.
+The restored version runs its own check. On Windows and macOS,
+`0.1.0-rc.10` records the rollback as soon as it starts.
+
+If a Mac reports an error during the exchange, quit and reopen Desktop.
+Desktop keeps the saved app and checks which version opens before it
+confirms the update or retries the installation. If a different account
+installed the app, Desktop checks both its private folder and the folder
+beside the app. If neither saved copy verifies or both match, keep the
+files and reinstall a verified release manually.
 
 ## Which builds install updates
 
 | Build | Behavior |
 | --- | --- |
 | Default developer build | The updater features are off. |
-| Linux release | The app checks for an AppImage and directs you to the download page. |
+| Linux x86-64 release | Desktop can update a personal AppImage in place. Other installations use the download page. |
 | Windows and macOS releases | The app can download a matching installer and check it before installation. |
 | Rehearsal | The test build accepts a separate test series. Keep it out of public releases. |
 
@@ -45,6 +64,31 @@ point or two minutes on the working page complete the check.
 and checks the downloaded file. A digest match alone cannot authorize a
 release. If a check fails, keep the existing installation and consult the
 download page for the current release.
+
+### Updating an AppImage
+
+Open the AppImage from a folder you own. The file and folder must allow
+only you to make changes. Desktop checks the size and SHA-256 of both
+the installed file and the download against the signed list. You can
+choose the filename before the update. Keep the same path until Desktop
+finishes checking the new version. A launcher that points to this file
+continues to work.
+
+Desktop exchanges the two files in one operation and checks both again.
+Keep the hidden `.6529-update-...` folder beside the AppImage until the new
+version opens the main page and passes the startup check. Desktop can
+restore the previous file after repeated failed starts if the verified
+list still permits it. If the program cannot start at all or the drive
+cannot exchange files, use the [download page](https://6529.io/desktop).
+
+If a newer update replaces an unconfirmed release, the hidden folder can
+also contain up to three older files named `retained-1` to `retained-3`.
+Keep these files until a working version opens. If the folder reaches that
+limit, install the latest supported version from the download page.
+Do not open a saved file based on its name alone.
+
+Builds that only show a download link need one manual update to get this
+capability.
 
 ## Public verification keys
 

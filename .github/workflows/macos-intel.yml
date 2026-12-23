@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/macos-intel.yml
+      - crates/updater-6529/**
       - engine/**
       - packaging/build-macos.sh
       - packaging/lib.sh

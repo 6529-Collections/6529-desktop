@@ -337,6 +337,11 @@ pub fn build_main_window(
       if let Some(top) = window.try_state::<TopUrl>() {
         top.page_load(payload.url());
       }
+      #[cfg(target_os = "linux")]
+      if payload.event() == tauri::webview::PageLoadEvent::Finished && is_builtin_url(payload.url())
+      {
+        crate::web_server::startup_page_loaded(window.app_handle());
+      }
       if payload.event() == tauri::webview::PageLoadEvent::Finished
         && is_app_url(payload.url(), port)
         && !FIRST_APP_PAGE_LOADED.swap(true, std::sync::atomic::Ordering::Relaxed)

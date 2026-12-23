@@ -824,10 +824,19 @@ impl Forwarder {
     }
   }
 
-  /// A `<scheme>://wallet?data=` return link's JSON. Consumed here, once;
-  /// never forwarded to the page.
+  #[cfg(any(test, not(feature = "auto-install")))]
   pub fn receive_return(&self, data: &Value) -> ReturnOutcome {
-    let outcome = self.consume_return(data, Instant::now());
+    self.receive_return_guarded(data, Some(()))
+  }
+
+  /// Consume a wallet return once. A late transaction outlives the original
+  /// wallet request, so take a separate restart reservation before matching.
+  pub fn receive_return_guarded(
+    &self,
+    data: &Value,
+    reservation: Option<impl Send + 'static>,
+  ) -> ReturnOutcome {
+    let outcome = self.consume_return(data, Instant::now(), reservation);
     match outcome {
       ReturnOutcome::Completed => self
         .host
@@ -872,7 +881,12 @@ impl Forwarder {
     ))
   }
 
-  fn consume_return(&self, data: &Value, now: Instant) -> ReturnOutcome {
+  fn consume_return(
+    &self,
+    data: &Value,
+    now: Instant,
+    reservation: Option<impl Send + 'static>,
+  ) -> ReturnOutcome {
     let mut inner = self.lock();
     let ended = sweep(&mut inner, now);
     let outcome = match_return(&mut inner, data, now);
@@ -891,15 +905,20 @@ impl Forwarder {
         let host = self.host.clone();
         let verifier = self.verifier.clone();
         let inner = self.inner.clone();
+        let pending = late_event(
+          &verdict_response(Verdict::RpcUnavailable, &hash),
+          check.chain_id,
+        );
+        // A restart may already be committed when the link arrives. Record
+        // the hash before returning to the event loop in that case.
+        if reservation.is_none() {
+          host.save_transaction(check.from, pending.clone());
+        }
         // Off the deep-link handler: the check can take a minute.
         std::thread::spawn(move || {
-          host.save_transaction(
-            check.from,
-            late_event(
-              &verdict_response(Verdict::RpcUnavailable, &hash),
-              check.chain_id,
-            ),
-          );
+          if reservation.is_some() {
+            host.save_transaction(check.from, pending);
+          }
           let verdict = verifier.verify(&check, &hash, &|line| host.log(line));
           {
             let mut inner = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -925,6 +944,7 @@ impl Forwarder {
           if host.active_session() == Some(check.from) {
             host.late_transaction(event);
           }
+          drop(reservation);
         });
         ReturnOutcome::LateTransaction
       }
@@ -1109,7 +1129,7 @@ impl Forwarder {
   }
 
   pub fn test_consume_at(&self, data: &Value, now: Instant) -> ReturnOutcome {
-    self.consume_return(data, now)
+    self.consume_return(data, now, Some(()))
   }
 
   /// Tests: pretend the last browser open was `ago` earlier.

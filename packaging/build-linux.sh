@@ -23,14 +23,9 @@
 # Identity and selftest: as in build-windows.sh (dev identity
 # io.6529.desktop.dev, "6529 Desktop Dev", localcore6529 unless --production).
 #
-# Updates: production builds compile `update-feed`: the app checks 6529.io's
-# signed release list and announces a newer release with its download page
-# (docs/updates.md, sections 2 and 6). They do not compile `auto-install`:
-# Linux has no install step yet (src-tauri/src/updates/auto/policy.rs knows no
-# Linux installer), getInfo().supportsInAppUpdates is false, and the website's
-# update notice then offers the download page instead of Download. Production
-# builds need the update channel (--channel or DESKTOP_UPDATE_CHANNEL), as on
-# Windows and macOS. There is no --rehearsal on Linux.
+# Production builds include the updater. It exchanges a writable per-user
+# AppImage with the file named in the signed release list. Other installations
+# can use the download page. A production build needs an update channel.
 #
 # Format: AppImage (docs/packaging.md, "Linux"): per-user, no root, one file,
 # WebKitGTK and GStreamer bundled (bundleMediaFramework) so media playback does
@@ -60,7 +55,7 @@ while [ $# -gt 0 ]; do
     --channel) [ $# -ge 2 ] || die "--channel needs test or stable"; channel="$2"; shift 2 ;;
     --no-selftest) selftest=0; shift ;;
     --release-inputs) release_inputs=1; shift ;;
-    --rehearsal) die "--rehearsal is not supported on Linux (no automatic install there)" ;;
+    --rehearsal) die "--rehearsal is not supported on Linux (use the Linux AppImage tests)" ;;
     -h | --help) sed -n '2,48p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -144,9 +139,8 @@ fi
 args+=(--config "$gen")
 features=()
 [ $selftest -eq 1 ] && features+=(selftest)
-# Production: check the signed release list and announce releases; no
-# automatic install on Linux (see the header).
-[ $production -eq 1 ] && features+=(update-feed)
+# The installed AppImage must match the signed release list before replacement.
+[ $production -eq 1 ] && features+=(auto-install)
 [ ${#features[@]} -eq 0 ] || args+=(--features "$(IFS=,; echo "${features[*]}")")
 
 tauri_js="$repo_root/node_modules/@tauri-apps/cli/tauri.js"

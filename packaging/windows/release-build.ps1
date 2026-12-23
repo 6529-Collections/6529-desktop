@@ -207,6 +207,7 @@ if ($Phase -eq 'Inputs') {
   Run-Bash @'
 set -euo pipefail
 . packaging/lib.sh
+check_updater_source
 context="$(cygpath -u "$RELEASE_CONTEXT")"
 node_exe="$(fetch_node win-x64 "$context/cache")"
 mkdir -p "$context/node"

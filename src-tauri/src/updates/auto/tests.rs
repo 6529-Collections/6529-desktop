@@ -662,14 +662,51 @@ fn a_release_that_keeps_failing_to_start_goes_back_once() {
   );
   assert!(s.is_refused(&p));
   assert!(matches!(s.phase, Phase::GoingBack { .. }));
-  // The old release runs again.
-  assert_eq!(s.on_start("0.1.0-rc.2", NOW + 60, true), Start::Nothing);
+  // Before the previous release starts, no page can finish the rollback.
+  s.web_ready(&p.from, NOW);
+  assert!(!s.healthy(&p.from, NOW, true));
+  assert_eq!(s.on_start(&p.from, NOW + 60, true), Start::Watch);
+  s.web_ready(&p.version, NOW + 60);
+  assert!(!s.healthy(&p.from, NOW + 61, true));
+  assert!(s.result.is_none());
+  s.web_ready(&p.from, NOW + 62);
+  assert!(!s.healthy(&p.version, NOW + 63, true));
+  assert!(s.healthy(&p.from, NOW + 63, true));
   assert_eq!(s.result.as_ref().unwrap().word, "ROLLED_BACK");
+  assert_eq!(s.result.as_ref().unwrap().version, p.version);
   assert_eq!(s.phase, Phase::Idle);
   assert!(matches!(
     s.on_plan(Some(&p), NOW, true, &mut zero_rng),
     Step::Nothing(_)
   ));
+}
+
+#[test]
+fn a_failed_recovery_never_exchanges_the_apps_again() {
+  let p = plan(false);
+  let mut s = ready_state(&p);
+  s.begin_install(&p, NOW).unwrap();
+  for _ in 0..=MAX_LAUNCHES {
+    s.on_start(&p.version, NOW, true);
+  }
+  for attempt in 1..=MAX_LAUNCHES {
+    let at = NOW + u64::from(attempt) * DAY;
+    assert_eq!(s.on_start(&p.from, at, true), Start::Watch);
+    assert!(!s.healthy(&p.from, at, true));
+    assert!(s.result.is_none());
+    s.web_ready(&p.from, at);
+    // A crash after the page loaded loses that run's readiness.
+    s = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+  }
+  assert!(matches!(
+    s.on_start(&p.from, NOW + 4 * DAY, true),
+    Start::StuckOnProbation(_)
+  ));
+  assert_eq!(s.phase, Phase::Idle);
+  assert_eq!(s.refused.len(), 1);
+  assert!(s.is_refused(&p));
+  assert_eq!(s.result.as_ref().unwrap().word, "FAILED");
+  assert_eq!(s.result.unwrap().version, p.version);
 }
 
 #[test]
@@ -950,6 +987,14 @@ fn an_interrupted_download_resumes_with_a_range() {
   let p = QUICK
     .fetch(&format!("{base}/f"), &dir, &f, &mut |_, _| {})
     .unwrap();
+  #[cfg(target_os = "linux")]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+      std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+      0o600
+    );
+  }
   assert_eq!(std::fs::read(p).unwrap(), body);
   assert_eq!(hits.load(Ordering::SeqCst), 2);
   assert_eq!(*ranges.lock().unwrap(), vec![false, true]);
@@ -1205,9 +1250,17 @@ struct FakeApply {
   backs: Mutex<Vec<(Option<PathBuf>, String)>>,
   fail: bool,
   location_ok: bool,
+  mac_version: Option<&'static str>,
 }
 
 impl Apply for FakeApply {
+  fn verify_bundle(&self, version: &str) -> Result<(), String> {
+    if self.mac_version.is_some_and(|v| v != version) {
+      return Err("unexpected bundle version".into());
+    }
+    Ok(())
+  }
+
   fn can_install(&self) -> Result<(), String> {
     if self.location_ok {
       Ok(())
@@ -1215,7 +1268,18 @@ impl Apply for FakeApply {
       Err("move it to Applications".into())
     }
   }
-  fn install(&self, installer: &Path, version: &str, relaunch: bool) -> Result<(), String> {
+  fn install(
+    &self,
+    installer: &Path,
+    plan: &super::policy::Plan,
+    relaunch: bool,
+    permitted: &mut dyn FnMut() -> bool,
+  ) -> Result<(), String> {
+    self.verify_bundle(&plan.from)?;
+    if !permitted() {
+      return Err("paused".into());
+    }
+    let version = plan.version.as_str();
     self
       .installs
       .lock()
@@ -1227,16 +1291,29 @@ impl Apply for FakeApply {
       Ok(())
     }
   }
-  fn go_back(&self, installer: Option<&Path>, version: &str) -> Result<(), String> {
+  fn go_back(
+    &self,
+    installer: Option<&Path>,
+    version: &str,
+    _files: Option<super::apply::Pair<'_>>,
+  ) -> Result<(), String> {
     self
       .backs
       .lock()
       .unwrap()
       .push((installer.map(Path::to_path_buf), version.into()));
+    if self.fail {
+      return Err("could not reverse the exchange".into());
+    }
     Ok(())
   }
-  fn way_back_at_hand(&self, installer: Option<&Path>, _: &str) -> bool {
-    installer.is_some()
+  fn way_back_at_hand(
+    &self,
+    installer: Option<&Path>,
+    _: &str,
+    _files: Option<super::apply::Pair<'_>>,
+  ) -> bool {
+    installer.is_some() || self.mac_version.is_some()
   }
 }
 
@@ -1416,6 +1493,31 @@ fn a_wrong_signer_or_an_unsigned_build_installs_nothing() {
 }
 
 #[test]
+fn a_held_download_is_rechecked_even_with_automatic_install_off() {
+  let dir = temp("recheck-ready");
+  let apply = ok_apply();
+  let u = updater(&dir, &site(), &GOOD, &apply);
+  let list = two();
+  u.set_switches(None, Some(false)).unwrap();
+  let Outcome::Ready(ready) = u.on_list(&list, NOW, true, &mut zero_rng, &mut |_, _| {}) else {
+    panic!("expected a checked download");
+  };
+  let path = dir.join("local/update/download").join(ready.name);
+  let mut changed = std::fs::read(&path).unwrap();
+  changed[0] ^= 1;
+  std::fs::write(&path, changed).unwrap();
+  let result = u.on_list(&list, NOW + 1, false, &mut zero_rng, &mut |_, _| {});
+  assert!(matches!(result, Outcome::Failed(ref why) if why.contains("changed")));
+  assert!(u.load().ready.is_none());
+  assert!(apply.installs.lock().unwrap().is_empty());
+  assert!(matches!(
+    u.on_list(&list, NOW + 2, true, &mut zero_rng, &mut |_, _| {}),
+    Outcome::Ready(_)
+  ));
+  std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_tampered_download_is_caught_again_before_install() {
   let dir = temp("run-tamper");
   let url = site();
@@ -1523,13 +1625,34 @@ fn a_failed_probation_runs_the_kept_way_back() {
     .as_ref()
     .unwrap()
     .ends_with(format!("6529-Desktop_{RUNNING}_windows-x64-setup.exe")));
-  // rc.2 runs again: rolled back, and rc.3 (this file) is not offered again.
+  // Keep both installers until the restored app passes its startup check.
   let old = updater(&dir, &url, &GOOD, &apply);
   let way_back = dir.join("local").join("update").join("way-back");
   let staged = dir.join("local").join("update").join("download");
   assert!(way_back.exists());
   assert_eq!(old.at_start(Some(&f), NOW + 60), Ok(false));
+  assert!(old.load().result.is_none());
+  assert!(!old.healthy(NOW + 60, true));
+  old.web_ready(NOW + 61);
+  assert!(!old.healthy(NOW + 61 + HEALTHY_SECS - 1, false));
+  old.tidy();
+  assert!(way_back.exists());
+  assert!(std::fs::read_dir(&staged).unwrap().next().is_some());
+  assert!(old.healthy(NOW + 61 + HEALTHY_SECS, false));
   assert_eq!(old.load().result.unwrap().word, "ROLLED_BACK");
+  let verdict = crate::updates::check::assess_with(&f, RUNNING, old.channel, NOW, old.platform);
+  assert_eq!(
+    crate::updates::notice::notice(&verdict).event,
+    "update-available"
+  );
+  assert_eq!(old.notice(&verdict).event, "update-error");
+  assert_eq!(old.notice(&verdict).payload["kind"], "refused");
+  let after = NOW + 5 * DAY;
+  let mut recent = f.clone();
+  recent.published = "2026-11-22T12:00:00Z".into();
+  let status = old.facts(Some(&recent), Some(Ok(())), Some(after), None, after);
+  assert_eq!(id_of(&old.load(), &status, after).0, "U11");
+  assert!(status.newer.is_none());
   // Both downloaded installers are gone once it went back.
   assert!(!way_back.exists());
   assert_eq!(std::fs::read_dir(&staged).map_or(0, |d| d.count()), 0);
@@ -1548,6 +1671,176 @@ fn a_failed_probation_runs_the_kept_way_back() {
     Outcome::Nothing(_)
   ));
   let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_mac_install_error_counts_once_after_the_original_app_is_verified() {
+  let dir = temp("mac-retry");
+  let list = feed(vec![universal(NEXT), universal(RUNNING)]);
+  let old = failing_mac(RUNNING);
+  let new = failing_mac(NEXT);
+  let mut u = updater(&dir, &site_for(&list), &GOOD, &old);
+  u.platform = Some(Platform::MacArm64);
+  let plan = u.plan(&list, NOW).unwrap();
+  u.on_list(&list, NOW, true, &mut zero_rng, &mut |_, _| {});
+
+  // A refused reservation or a source mismatch cannot start the exchange.
+  assert!(u
+    .install_if(
+      &list,
+      NOW,
+      true,
+      || Ok((list.clone(), NOW)),
+      || Err("busy".into())
+    )
+    .is_err());
+  assert_eq!(u.load().phase, Phase::Idle);
+  assert!(u.load().tries.is_empty());
+  u.apply = &new;
+  assert_eq!(
+    u.install(&list, NOW, true).unwrap_err(),
+    "unexpected bundle version"
+  );
+  assert_eq!(u.load().phase, Phase::Idle);
+  assert_eq!(u.load().tries[0].count, 1);
+  assert!(new.installs.lock().unwrap().is_empty());
+
+  for attempt in 2..=MAX_TRIES {
+    u.apply = &old;
+    assert!(u.install(&list, NOW, false).is_err());
+    let pending = u.load();
+    assert!(matches!(pending.phase, Phase::Installing { .. }));
+    assert!(!pending.installs_by_itself(NOW));
+    assert!(u.install(&list, NOW, false).is_err());
+    assert_eq!(old.installs.lock().unwrap().len(), (attempt - 1) as usize);
+    u.apply = &new;
+    assert!(u.at_start(Some(&list), NOW).is_err());
+    assert_eq!(u.load(), pending);
+    u.apply = &old;
+    assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+    assert_eq!(u.load().tries[0].count, attempt);
+  }
+  let end = u.load();
+  assert!(end.is_refused(&plan));
+  assert!(end.ready.is_none());
+  assert!(!end.installs_by_itself(NOW));
+  std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn failing_mac(version: &'static str) -> FakeApply {
+  FakeApply {
+    mac_version: Some(version),
+    fail: true,
+    ..ok_apply()
+  }
+}
+
+#[test]
+fn mac_exchange_errors_leave_both_outcomes_to_the_next_launch() {
+  let list = feed(vec![universal(NEXT), universal(RUNNING)]);
+  let url = site_for(&list);
+  for outcome in ["installed", "restored", "recovery failed"] {
+    let dir = temp("mac-swap");
+    let old = failing_mac(RUNNING);
+    let new = failing_mac(NEXT);
+    let mut u = updater(&dir, &url, &GOOD, &old);
+    u.platform = Some(Platform::MacX64);
+    let plan = u.plan(&list, NOW).unwrap();
+    u.on_list(&list, NOW, true, &mut zero_rng, &mut |_, _| {});
+    let dmg = dir.join("local/update/download").join(&plan.file.name);
+    assert!(u.install(&list, NOW, true).is_err());
+    assert!(matches!(u.load().phase, Phase::Installing { .. }));
+    u.web_ready(NOW);
+    assert!(!u.healthy(NOW, true));
+    assert!(!u.load().installs_by_itself(NOW));
+    assert!(u.load().tries.is_empty());
+
+    u.running = NEXT.into();
+    assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+    assert!(matches!(u.load().phase, Phase::Watching { .. }));
+    u.web_ready(NOW);
+    assert!(
+      !u.healthy(NOW, true),
+      "the live bundle must match the process"
+    );
+    assert!(dmg.exists());
+    u.apply = &new;
+    if outcome == "installed" {
+      assert!(u.healthy(NOW, true));
+      assert_eq!(u.load().result.unwrap().word, "UPDATED");
+    } else {
+      for _ in 1..MAX_LAUNCHES {
+        assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+      }
+      assert!(u.at_start(Some(&list), NOW).is_err());
+      let pending = u.load();
+      assert!(matches!(
+        pending.phase,
+        Phase::GoingBack { watch: None, .. }
+      ));
+      assert!(pending.is_refused(&plan));
+      assert!(!pending.installs_by_itself(NOW));
+      u.web_ready(NOW);
+      assert!(!u.healthy(NOW, true));
+      assert!(dmg.exists());
+      if outcome == "restored" {
+        u.running = RUNNING.into();
+        assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+        assert!(!u.healthy(NOW, true));
+        u.web_ready(NOW);
+        assert!(!u.healthy(NOW, true));
+        assert!(dmg.exists());
+        u.apply = &old;
+        assert!(u.healthy(NOW, true));
+        assert_eq!(u.load().result.unwrap().word, "ROLLED_BACK");
+      } else {
+        u.apply = &old;
+        assert!(u.at_start(Some(&list), NOW).is_err());
+        assert_eq!(u.load(), pending);
+        u.apply = &new;
+        assert_eq!(u.at_start(Some(&list), NOW), Ok(false));
+        assert_eq!(u.load().result.unwrap().word, "FAILED");
+      }
+      assert_eq!(new.backs.lock().unwrap().len(), 1);
+      assert!(u.load().is_refused(&plan));
+    }
+    assert_eq!(u.load().result.unwrap().version, NEXT);
+    assert_eq!(u.load().phase, Phase::Idle);
+    assert!(!dmg.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+}
+
+#[test]
+fn a_mac_restored_from_an_older_journal_checks_each_start() {
+  let dir = temp("mac-restored");
+  let apply = ok_apply();
+  let mut app = updater(&dir, "", &GOOD, &apply);
+  app.running = "0.1.0-rc.10".into();
+  for platform in [Platform::MacArm64, Platform::MacX64] {
+    app.platform = Some(platform);
+    let phase = serde_json::json!({
+      "phase": "going_back",
+      "from": app.running,
+      "to": "0.1.0-rc.11",
+      "at": NOW
+    });
+    let state: State = serde_json::from_value(serde_json::json!({"phase": phase})).unwrap();
+    assert_eq!(serde_json::to_value(&state.phase).unwrap(), phase);
+    app.save(&state).unwrap();
+    assert_eq!(app.at_start(None, NOW), Ok(false));
+    app.web_ready(NOW + 1);
+    assert_eq!(app.at_start(None, NOW + DAY), Ok(false));
+    assert!(!app.healthy(NOW + DAY, true));
+    assert!(app.load().result.is_none());
+    app.web_ready(NOW + DAY + 1);
+    assert!(app.healthy(NOW + DAY + 2, true));
+    let outcome = app.load().result.unwrap();
+    assert_eq!(outcome.word, "ROLLED_BACK");
+    assert_eq!(outcome.version, "0.1.0-rc.11");
+    assert!(apply.backs.lock().unwrap().is_empty());
+  }
+  std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1699,6 +1992,15 @@ fn every_state_has_its_standard_id_and_words() {
   assert_eq!(
     id_of(&b, &facts(), NOW),
     (
+      "U9".into(),
+      "Checking that 0.1.0-rc.2 runs properly.".into()
+    )
+  );
+  b.web_ready("0.1.0-rc.2", NOW);
+  assert!(b.healthy("0.1.0-rc.2", NOW, true));
+  assert_eq!(
+    id_of(&b, &facts(), NOW),
+    (
       "U11".into(),
       "0.1.0-rc.3 didn't run properly, so 6529 Desktop went back to 0.1.0-rc.2.".into()
     )
@@ -1741,6 +2043,34 @@ fn every_state_has_its_standard_id_and_words() {
   assert_eq!(
     id_of(&s, &c, NOW).1,
     "Updates don't install by themselves now. This build is not 6529's signed release: it has no signature."
+  );
+}
+
+#[test]
+fn a_required_update_without_an_appimage_directs_the_user_to_manual_downloads() {
+  let dir = temp("mandatory-no-linux");
+  let apply = ok_apply();
+  let u = Updater {
+    platform: Some(Platform::LinuxX64),
+    ..updater(&dir, "https://6529.io/desktop/releases.json", &GOOD, &apply)
+  };
+  let mut list = two();
+  let state = |list: &Feed| {
+    let facts = u.facts(Some(list), Some(Ok(())), Some(NOW), None, NOW);
+    super::status::state(&u.load(), &facts, NOW)
+  };
+  assert_eq!(state(&list)["id"], "U1");
+  list.min_supported = Some(NEXT.into());
+  list.deadline = Some("2026-11-20T00:00:00Z".into());
+  let required = state(&list);
+  assert_eq!(required["id"], "U14");
+  assert_eq!(required["mustUpdate"], true);
+  assert_eq!(required["mustUpdateWhy"], "below_minimum");
+  assert_eq!(required["canInstall"], false);
+  assert!(required["why"].as_str().unwrap().contains("AppImage"));
+  assert_eq!(
+    required["deadline"].as_u64(),
+    crate::updates::time::parse_utc("2026-11-20T00:00:00Z")
   );
 }
 
@@ -2458,13 +2788,14 @@ fn a_busy_reason_is_one_plain_short_line() {
 }
 
 /// The start order the probation depends on (lib.rs, web_server.rs): the
-/// updater's start-up work (probation, going back, rehearsal hooks) runs in
-/// bridge::setup before the web server, the window and the engine start,
+/// updater checks for rollback before starting the bridge and wallet,
+/// then the web server, window and engine can start,
 /// and the health watch waits for the page.
 #[test]
 fn the_updater_runs_before_node_and_the_window_and_sees_readiness() {
   let lib = include_str!("../../lib.rs");
   let at = |s: &str| lib.find(s).unwrap_or_else(|| panic!("lib.rs lost {s}"));
+  assert!(at("bridge::updater::recover(&handle)") < at("bridge::setup(&handle)"));
   assert!(at("bridge::setup(&handle)") < at("web_server::start_in_background("));
   assert!(at("bridge::setup(&handle)") < at("window::build_main_window("));
   assert!(at("bridge::setup(&handle)") < at("engine::setup(&handle)"));
@@ -2500,4 +2831,345 @@ fn a_ready_retry_shows_restart_to_update_not_the_failed_try() {
   // Ready, but running from the disk image: U14, never "Restart to update".
   f.cannot_install = Some("move it to Applications".into());
   assert_eq!(id_of(&s, &f, NOW).0, "U14");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn appimage_installs_then_requires_the_main_page_or_a_permitted_rollback() {
+  use super::linux::LinuxSwap;
+  use std::os::unix::fs::PermissionsExt;
+  const OLD: &[u8] = b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0previous";
+  const NEW: &[u8] = b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0replacement";
+  for case in [
+    "healthy",
+    "recover",
+    "disallowed",
+    "changed",
+    "corrupt",
+    "cleanup",
+    "retry",
+    "withdrawn",
+    "different-copy",
+    "swap-failed",
+    "undo-failed",
+  ] {
+    let dir = temp(&format!("appimage-{case}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.join("Desktop.AppImage");
+    std::fs::write(&path, OLD).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut list = two();
+    for r in &mut list.releases {
+      r.files = vec![file(
+        &format!("6529-Desktop_{}_linux-x86_64.AppImage", r.version),
+        if r.version == RUNNING { OLD } else { NEW },
+      )];
+    }
+    let (base, _) = serve(move |_, _| ok(NEW));
+    let apply = LinuxSwap(Ok(path.clone()));
+    let fake = ok_apply();
+    let mut u = updater(&dir, &format!("{base}/desktop/releases.json"), &GOOD, &fake);
+    u.platform = Some(Platform::LinuxX64);
+    u.apply = &apply;
+    if case == "healthy" {
+      let mut missing = list.clone();
+      missing.releases[1].files.clear();
+      let status = u.facts(Some(&missing), Some(Ok(())), Some(NOW), None, NOW);
+      assert_eq!(id_of(&u.load(), &status, NOW).0, "U14");
+      assert!(status.cannot_install.unwrap().contains("manually"));
+      missing.unsafe_versions.push(UnsafeVersion {
+        version: RUNNING.into(),
+        reason: "The publisher withdrew this version".into(),
+      });
+      let facts = u.facts(Some(&missing), Some(Ok(())), Some(NOW), None, NOW);
+      let state = super::status::state(&u.load(), &facts, NOW);
+      assert_eq!(state["id"], "U12");
+      assert_eq!(state["canInstall"], false);
+      assert!(state["note"].as_str().unwrap().contains("manually"));
+    }
+    let download = u.on_list(&list, NOW, true, &mut zero_rng, &mut |_, _| {});
+    assert!(matches!(download, Outcome::Ready(_)), "{download:?}");
+    if case == "changed" {
+      let status = || u.facts(Some(&list), Some(Ok(())), Some(NOW), None, NOW);
+      assert!(status().cannot_install.is_none());
+      std::fs::write(
+        &path,
+        b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0other",
+      )
+      .unwrap();
+      assert!(status().cannot_install.is_some());
+      assert!(u.install(&list, NOW, true).is_err());
+      assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0other"
+      );
+      std::fs::remove_dir_all(&dir).unwrap();
+      continue;
+    }
+    let slot = std::fs::read_dir(&dir)
+      .unwrap()
+      .flatten()
+      .find(|e| e.file_name().to_string_lossy().starts_with(".6529-update-"))
+      .unwrap()
+      .path();
+    let previous = slot.join("previous");
+    if case == "healthy" {
+      for pause in ["withdrawn", "busy", "expired", "hold"] {
+        let mut latest = list.clone();
+        let at = match pause {
+          "withdrawn" => {
+            latest.releases.remove(0);
+            NOW
+          }
+          "expired" => NOW + (policy::LIST_FRESH_DAYS + 1) * DAY,
+          "hold" => NOW - NOW % DAY + 23 * 3600 + 30 * 60,
+          _ => NOW,
+        };
+        let result = u.install_if(
+          &list,
+          NOW,
+          pause != "hold",
+          || {
+            assert_eq!(std::fs::read(&previous).unwrap(), NEW);
+            Ok((latest.clone(), at))
+          },
+          || {
+            assert_eq!(pause, "busy");
+            Err("wallet request".into())
+          },
+        );
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), OLD);
+        assert!(!previous.exists());
+        let state = u.load();
+        assert!(state.tries.is_empty());
+        assert!(state.ready.is_some());
+        assert!(state.image.is_none());
+        assert_eq!(state.phase, Phase::Idle);
+      }
+    }
+    if matches!(case, "swap-failed" | "undo-failed") {
+      let result = u.install_if(
+        &list,
+        NOW,
+        true,
+        || Ok((list.clone(), NOW)),
+        || {
+          if case == "undo-failed" {
+            // Reproduce the pair on disk when the exchange succeeded but undo failed.
+            let saved = slot.join("saved");
+            std::fs::rename(&path, &saved).unwrap();
+            std::fs::rename(&previous, &path).unwrap();
+            std::fs::rename(&saved, &previous).unwrap();
+          }
+          std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o500)).unwrap();
+          Ok(())
+        },
+      );
+      std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
+      assert!(result.is_err());
+      let state = u.load();
+      if case == "swap-failed" {
+        assert_eq!(std::fs::read(&path).unwrap(), OLD);
+        assert_eq!(state.phase, Phase::Idle);
+        assert!(state.image.is_none());
+        assert_eq!(state.tries.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+        continue;
+      }
+      assert!(matches!(state.phase, Phase::Installing { .. }));
+      assert!(state.image.is_some());
+      assert!(state.tries.is_empty());
+    } else {
+      assert_eq!(u.install(&list, NOW, case != "healthy").unwrap(), NEXT);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), NEW);
+    assert_eq!(std::fs::read(&previous).unwrap(), OLD);
+    u.running = NEXT.into();
+    assert!(!u.at_start(Some(&list), NOW + 1).unwrap());
+    assert!(!u.healthy(NOW + HEALTHY_SECS + 2, true));
+    assert!(previous.exists());
+    if matches!(case, "healthy" | "cleanup" | "different-copy") {
+      if case == "different-copy" {
+        const THIRD: &[u8] = b"\x7fELF\x02\x01\x01\0AI\x02\0\0\0\0\0\x02\0\x3e\0next";
+        let (site, _) = serve(move |_, _| ok(THIRD));
+        let mut later = list.clone();
+        later.releases.insert(
+          0,
+          Release {
+            files: vec![file(
+              &format!("6529-Desktop_{LATER}_linux-x86_64.AppImage"),
+              THIRD,
+            )],
+            ..release(LATER, "stable")
+          },
+        );
+        let other_path = dir.join("Another.AppImage");
+        std::fs::copy(&path, &other_path).unwrap();
+        let other = LinuxSwap(Ok(other_path.clone()));
+        let another = Updater {
+          platform: Some(Platform::LinuxX64),
+          running: NEXT.into(),
+          apply: &other,
+          ..updater(&dir, &format!("{site}/desktop/releases.json"), &GOOD, &fake)
+        };
+        let before = u.load();
+        assert!(!another.at_start(Some(&list), NOW + 2).unwrap());
+        another.web_ready(NOW + 3);
+        assert!(!another.healthy(NOW + 4, true));
+        assert_eq!(another.load().phase, Phase::Idle);
+        assert_ne!(u.update_dir(), another.update_dir());
+        u.set_switches(Some(false), Some(false)).unwrap();
+        assert!(!another.load().check && !another.load().auto);
+        assert!(matches!(
+          another.on_list(&later, NOW, true, &mut zero_rng, &mut |_, _| {}),
+          Outcome::Ready(_)
+        ));
+        assert!(another
+          .install(&later, NOW, false)
+          .unwrap_err()
+          .contains("paused"));
+        assert_eq!(std::fs::read(&other_path).unwrap(), NEW);
+        another.set_switches(Some(true), Some(true)).unwrap();
+        let facts = another.facts(Some(&later), Some(Ok(())), Some(NOW), None, NOW);
+        assert_eq!(id_of(&another.load(), &facts, NOW).0, "U8");
+        assert_eq!(another.install(&later, NOW, false).unwrap(), LATER);
+        assert_eq!(std::fs::read(&other_path).unwrap(), THIRD);
+        assert_eq!(std::fs::read(&path).unwrap(), NEW);
+        assert_eq!(std::fs::read(&previous).unwrap(), OLD);
+        assert_eq!(u.load(), before);
+      }
+      let lock =
+        (case == "cleanup").then(|| updater_6529::appimage::AppImage::open(&path).unwrap());
+      u.web_ready(NOW + 5);
+      assert!(u.healthy(NOW + 5 + HEALTHY_SECS, false));
+      if let Some(lock) = lock {
+        assert!(previous.exists());
+        assert!(u.load().image.unwrap().retire);
+        drop(lock);
+        assert!(!u.at_start(Some(&list), NOW + 6 + HEALTHY_SECS).unwrap());
+      }
+      assert!(!previous.exists());
+      assert!(u.load().image.is_none());
+      assert_eq!(u.load().result.unwrap().word, "UPDATED");
+    } else {
+      if case == "disallowed" {
+        list.min_supported = Some(NEXT.into());
+      }
+      if case == "corrupt" {
+        std::fs::write(&previous, b"broken").unwrap();
+      }
+      for n in 1..MAX_LAUNCHES {
+        assert!(!u.at_start(Some(&list), NOW + 10 + u64::from(n)).unwrap());
+      }
+      if matches!(case, "retry" | "withdrawn") {
+        // The state reached disk but the process stopped before exchange.
+        let attempt = u
+          .edit(|s| s.on_start_with(NEXT, NOW + 99, true, true))
+          .unwrap();
+        assert!(matches!(attempt, Start::GoBack { .. }));
+        if case == "withdrawn" {
+          list.min_supported = Some(NEXT.into());
+        }
+      }
+      let restored = u.at_start(Some(&list), NOW + 100).unwrap();
+      assert_eq!(
+        restored,
+        matches!(case, "recover" | "retry" | "undo-failed")
+      );
+      if restored {
+        assert_eq!(std::fs::read(&path).unwrap(), OLD);
+        u.running = RUNNING.into();
+        assert!(!u.at_start(Some(&list), NOW + 101).unwrap());
+        assert!(!u.healthy(NOW + 102, true));
+        assert!(matches!(
+          u.load().phase,
+          Phase::Watching {
+            back: Back::NotAllowed,
+            ..
+          }
+        ));
+        assert_eq!(std::fs::read(&previous).unwrap(), NEW);
+        u.web_ready(NOW + 103);
+        assert!(u.healthy(NOW + 104, true));
+        assert!(!previous.exists());
+        assert_eq!(u.load().result.unwrap().word, "ROLLED_BACK");
+      } else {
+        assert_eq!(std::fs::read(&path).unwrap(), NEW);
+        assert!(previous.exists());
+      }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+}
+
+fn appimage_after_failed_starts() -> State {
+  use super::machine::ImageUpdate;
+  let plan = offered(&two(), RUNNING, Platform::WindowsX64, NOW).unwrap();
+  let mut state = ready_state(&plan);
+  state.image = Some(ImageUpdate {
+    installation: "test".into(),
+    candidate: Ready::of(NEXT, &plan.file),
+    previous: Ready::of(RUNNING, plan.from_file.as_ref().unwrap()),
+    rollback_attempts: 0,
+    restored: false,
+    retire: false,
+  });
+  state.begin_install(&plan, NOW).unwrap();
+  for _ in 0..MAX_LAUNCHES {
+    assert_eq!(state.on_start(NEXT, NOW, true), Start::Watch);
+  }
+  state
+}
+
+#[test]
+fn failed_appimage_recovery_refuses_only_the_candidate() {
+  let mut state = appimage_after_failed_starts();
+  assert!(matches!(
+    state.on_start(NEXT, NOW, true),
+    Start::GoBack { to } if to == RUNNING
+  ));
+  let refused = state.refused.clone();
+  assert_eq!(refused.len(), 1);
+  assert_eq!(refused[0].version, NEXT);
+  for _ in 0..MAX_LAUNCHES {
+    assert_eq!(state.on_start(RUNNING, NOW, true), Start::Watch);
+  }
+  let why = "the previous release also failed its startup check";
+  assert_eq!(
+    state.on_start(RUNNING, NOW, true),
+    Start::StuckOnProbation(why.into())
+  );
+  assert_eq!(state.phase, Phase::Idle);
+  assert_eq!(state.refused, refused);
+  let result = state.result.unwrap();
+  assert_eq!(result.word, "FAILED");
+  assert_eq!(result.version, NEXT);
+  assert_eq!(result.why, why);
+}
+
+#[test]
+fn failed_appimage_rollbacks_have_a_persistent_limit() {
+  let mut state = appimage_after_failed_starts();
+  for attempt in 1..=MAX_TRIES {
+    assert!(matches!(
+      state.on_start_with(NEXT, NOW, true, true),
+      Start::GoBack { .. }
+    ));
+    state.go_back_failed(NOW, "The drive is busy");
+    state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(state.image.as_ref().unwrap().rollback_attempts, attempt);
+  }
+  // The final exchange can take effect even when it reports an error.
+  let mut restored = state.clone();
+  assert_eq!(restored.on_start(RUNNING, NOW, true), Start::Watch);
+  assert!(restored.image.as_ref().unwrap().restored);
+  assert!(!restored.healthy(RUNNING, NOW, true));
+  restored.web_ready(RUNNING, NOW);
+  assert!(restored.healthy(RUNNING, NOW, true));
+  assert_eq!(restored.result.unwrap().word, "ROLLED_BACK");
+
+  assert_eq!(state.on_start(NEXT, NOW, true), Start::Nothing);
+  assert_eq!(state.result.unwrap().word, "FAILED");
 }

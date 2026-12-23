@@ -10,19 +10,18 @@
 //
 // - checks run one after another (the gate is held during the check), so
 //   simultaneous requests make one fetch and share its answer;
-// - an answer, good or bad, is reused for `MIN_INTERVAL`, so a missing or
-//   unreachable list is asked for at most once per interval per app run;
-// - nothing retries on its own: a check only happens when the page asks.
+// - a failed check stands for the interval. A successful one still has to
+//   match the list on disk and the current time when the page asks again.
 
 use super::check::Verdict;
 use super::Error;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How long one answer stands before a request fetches again.
+/// Minimum time between the end of a check and the next fetch.
 pub const MIN_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
-/// The last answer and when it was made.
+/// The last answer and when the fetch finished.
 #[derive(Debug, Default)]
 pub struct Gate {
   last: Option<(Instant, Result<Verdict, Error>)>,
@@ -32,30 +31,26 @@ impl Gate {
   pub const fn new() -> Self {
     Gate { last: None }
   }
-
-  /// The last answer, if it was made less than [`MIN_INTERVAL`] before `at`.
-  pub fn recent(&self, at: Instant) -> Option<Result<Verdict, Error>> {
-    let (when, answer) = self.last.as_ref()?;
-    (at.saturating_duration_since(*when) < MIN_INTERVAL).then(|| answer.clone())
-  }
-
-  pub fn record(&mut self, at: Instant, answer: Result<Verdict, Error>) {
-    self.last = Some((at, answer));
-  }
 }
 
-/// Answers from `gate` when a recent answer stands, otherwise runs `check`
-/// (holding the gate, so a concurrent request waits and then reuses it).
+/// During the interval, pass the previous verdict to the caller for a local
+/// check. Keep the original fetch time even when another copy of Desktop
+/// has stored a newer list. Only a call with None may fetch.
 pub fn checked(
   gate: &Mutex<Gate>,
   clock: impl Fn() -> Instant,
-  check: impl FnOnce() -> Result<Verdict, Error>,
+  check: impl FnOnce(Option<&Verdict>) -> Result<Verdict, Error>,
 ) -> Result<Verdict, Error> {
   let mut g = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-  if let Some(answer) = g.recent(clock()) {
-    return answer;
+  if let Some((when, answer)) = &mut g.last {
+    if clock().saturating_duration_since(*when) < MIN_INTERVAL {
+      if let Ok(previous) = answer {
+        *answer = check(Some(previous));
+      }
+      return answer.clone();
+    }
   }
-  let answer = check();
-  g.record(clock(), answer.clone());
+  let answer = check(None);
+  g.last = Some((clock(), answer.clone()));
   answer
 }

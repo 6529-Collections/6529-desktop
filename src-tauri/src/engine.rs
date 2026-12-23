@@ -383,6 +383,11 @@ where
   S: AsRef<OsStr>,
 {
   let mut cmd = Command::new(exe);
+  #[cfg(target_os = "linux")]
+  if exe.to_str().is_none() {
+    use std::os::unix::process::CommandExt;
+    cmd.arg0(ENGINE_BIN);
+  }
   cmd.args(args).env_clear();
   for key in PASSTHROUGH_ENV {
     if let Some(value) = std::env::var_os(key) {

@@ -71,8 +71,7 @@ pub fn download_feed(answer: &Result<Verdict, Error>, held: Option<Feed>) -> Opt
 }
 
 fn lists_linux_appimage(release: &Release) -> bool {
-  let want = format!("6529-Desktop_{}_linux-x86_64.AppImage", release.version);
-  release.files.iter().filter(|f| f.name == want).count() == 1
+  Platform::LinuxX64.pick(release).is_some()
 }
 
 pub fn assess(feed: &Feed, current: &str, channel: &str, now: u64) -> Result<Verdict, Error> {
@@ -99,6 +98,15 @@ pub(super) fn assess_with(
   match candidate(feed, current, channel, now) {
     Ok((_, r)) => {
       if let Some(platform) = platform {
+        // A release can omit Linux. A duplicate AppImage remains an error.
+        if platform == Platform::LinuxX64
+          && !r.files.iter().any(|f| f.name.ends_with(platform.suffix()))
+        {
+          return Ok(Verdict::Current {
+            version: running.as_str().to_string(),
+            sequence: feed.sequence,
+          });
+        }
         if platform.pick(r).is_none() {
           return Err(Error::Invalid(format!(
             "the list names no installer of {} for this computer",
@@ -236,10 +244,19 @@ mod tests {
     assert_eq!(offered(&feed, first, "stable"), None);
     // The current build must be listed. A missing file cannot select an older release.
     with_linux(&mut feed, first);
+    let linux = Some(Platform::LinuxX64);
+    assert!(matches!(
+      assess_with(&feed, first, "stable", NOW, linux),
+      Ok(Verdict::Current { .. })
+    ));
     assert!(assess_with(&feed, "0.0.9", "stable", NOW, None).is_err());
     assert_eq!(offered(&feed, first, "stable"), None);
     // With 0.2.0's AppImage listed, Linux hears of 0.2.0.
     with_linux(&mut feed, stable);
+    assert!(matches!(
+      assess_with(&feed, first, "stable", NOW, linux),
+      Ok(Verdict::Available { .. })
+    ));
     assert_eq!(offered(&feed, first, "stable"), Some(stable.into()));
     // A test build: 0.3.0-rc.1 only once it lists the AppImage.
     assert_eq!(offered(&feed, stable, "test"), None);
@@ -249,6 +266,10 @@ mod tests {
     assert!(assess_with(&feed, stable, "test", NOW, None).is_err());
     feed.min_supported = None;
     with_linux(&mut feed, test);
+    assert!(matches!(
+      assess_with(&feed, stable, "test", NOW, linux),
+      Err(Error::Invalid(_))
+    ));
     assert_eq!(offered(&feed, stable, "test"), None);
   }
 

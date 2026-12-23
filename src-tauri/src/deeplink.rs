@@ -322,17 +322,29 @@ fn with_query_and_fragment(path: &str, url: &Url) -> String {
   out
 }
 
+/// A link can open a wallet connection. Deliver it only on the original launch.
+#[cfg(all(target_os = "linux", feature = "auto-install"))]
+pub(crate) fn restart_environment(mut env: tauri::Env) -> tauri::Env {
+  env.args_os.retain(|arg| {
+    !arg
+      .to_str()
+      .and_then(|s| s.split_once(':'))
+      .is_some_and(|(scheme, _)| KNOWN_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)))
+  });
+  env
+}
+
 /// The link in a command line (`args[0]` is the executable): the first later
 /// argument that starts with `<scheme>:` (any case). Used for cold start and
 /// for the arguments a second instance forwards.
 pub fn link_from_args<I, S>(args: I, scheme: &str) -> Option<String>
 where
   I: IntoIterator<Item = S>,
-  S: AsRef<str>,
+  S: AsRef<std::ffi::OsStr>,
 {
   let prefix = format!("{scheme}:");
   args.into_iter().skip(1).find_map(|arg| {
-    let arg = arg.as_ref();
+    let arg = arg.as_ref().to_str()?;
     let head = arg.get(..prefix.len())?;
     head.eq_ignore_ascii_case(&prefix).then(|| arg.to_string())
   })
@@ -544,7 +556,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     receive(app, &raw, source);
   }
 
-  if let Some(raw) = link_from_args(std::env::args(), &scheme) {
+  if let Some(raw) = link_from_args(std::env::args_os(), &scheme) {
     receive(app, &raw, Source::ColdStart);
   }
   Ok(())
@@ -1398,6 +1410,36 @@ mod tests {
       parse("localcore6529://navigate/a", PRODUCTION_SCHEME),
       Err(Rejection::WrongScheme)
     );
+  }
+
+  #[cfg(all(target_os = "linux", feature = "auto-install"))]
+  #[test]
+  fn restart_does_not_redeliver_links() {
+    let mut env = tauri::Env::default();
+    env.args_os = [
+      "desktop-6529",
+      "core6529://navigate/x",
+      "--flag",
+      "LOCALCORE6529://connector?data=%7B%7D",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    let env = restart_environment(env);
+    assert_eq!(env.args_os, ["desktop-6529", "--flag"]);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn non_unicode_arguments_are_never_repaired_into_links() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    let executable = OsString::from_vec(b"/tmp/.mount_6529 \xce/usr/bin/desktop-6529".to_vec());
+    let bad_link = OsString::from_vec(b"localcore6529://navigate/\xff".to_vec());
+    let link = "LOCALCORE6529://navigate/a?x=%2F";
+    let args = [executable, bad_link, OsString::from(link)];
+    assert_eq!(link_from_args(&args[..2], S), None);
+    assert_eq!(link_from_args(&args, S).as_deref(), Some(link));
   }
 
   #[test]

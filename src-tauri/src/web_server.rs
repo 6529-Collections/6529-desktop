@@ -102,6 +102,8 @@ pub struct WebServer {
   port: u16,
   status: Mutex<Status>,
   child: Mutex<Option<ChildTree>>,
+  #[cfg(target_os = "linux")]
+  startup_page_loaded: AtomicBool,
   shutting_down: AtomicBool,
   exit_signal: Mutex<exit_notice::Interrupt>,
 }
@@ -154,6 +156,8 @@ pub fn init(app: &AppHandle) -> Result<u16, String> {
     port,
     status: Mutex::new(Status::Starting),
     child: Mutex::new(None),
+    #[cfg(target_os = "linux")]
+    startup_page_loaded: AtomicBool::new(false),
     shutting_down: AtomicBool::new(false),
     exit_signal: Mutex::default(),
   });
@@ -175,6 +179,8 @@ pub fn start_in_background(app: AppHandle) {
       let port = port(&app);
       let started = start(&app, port).and_then(|()| {
         let window = wait_for_main_window(&app).ok_or("the main window did not open")?;
+        #[cfg(target_os = "linux")]
+        wait_for_startup_page(&app)?;
         child_running(&app, &app.state::<WebServer>())?;
         Ok(window)
       });
@@ -218,6 +224,30 @@ fn wait_for_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     }
     std::thread::sleep(Duration::from_millis(10));
   }
+}
+
+// WebKitGTK can leave the startup page on screen if a fast local server
+// triggers a second navigation while the first one is still pending.
+// Wait on the server thread. The UI thread delivers the load event.
+#[cfg(target_os = "linux")]
+pub(crate) fn startup_page_loaded(app: &AppHandle) {
+  let state = app.state::<WebServer>();
+  if !state.startup_page_loaded.swap(true, Ordering::Release) {
+    log_startup(app, "startup page loaded");
+  }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_startup_page(app: &AppHandle) -> Result<(), &'static str> {
+  let state = app.state::<WebServer>();
+  let deadline = Instant::now() + WINDOW_WAIT;
+  while !state.startup_page_loaded.load(Ordering::Acquire) {
+    if Instant::now() >= deadline || state.shutting_down.load(Ordering::SeqCst) {
+      return Err("The startup page did not load");
+    }
+    std::thread::sleep(Duration::from_millis(10));
+  }
+  Ok(())
 }
 
 /// Kills the web server's whole process tree. Safe to call more than once.
@@ -443,6 +473,28 @@ pub fn entry_in(dir: &Path) -> Result<PathBuf, String> {
   std::path::absolute(dir.join(ENTRY_FILE)).map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
+fn linux_node_paths(cmd: &mut Command, paths: &mut WebPaths) {
+  use std::os::unix::process::CommandExt;
+
+  // Node decodes argv as UTF-8.
+  let raw = paths.entry.to_str().is_none();
+  if raw
+    || paths
+      .entry
+      .canonicalize()
+      .is_ok_and(|entry| entry.to_str().is_none())
+  {
+    cmd
+      .arg0("node")
+      .args(["--preserve-symlinks", "--preserve-symlinks-main"]);
+    if raw {
+      paths.web_dir = PathBuf::from("/proc/self/cwd");
+      paths.entry = paths.web_dir.join(ENTRY_FILE);
+    }
+  }
+}
+
 fn start(app: &AppHandle, port: u16) -> Result<(), String> {
   let paths = locate(app)?;
   let log_dir = app.path().app_log_dir().map_err(|e| e.to_string())?;
@@ -463,9 +515,13 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
   );
 
   let mut cmd = Command::new(&paths.node);
+  cmd.current_dir(&paths.web_dir);
+  #[cfg(target_os = "linux")]
+  let mut paths = paths;
+  #[cfg(target_os = "linux")]
+  linux_node_paths(&mut cmd, &mut paths);
   cmd
     .arg(&paths.entry)
-    .current_dir(&paths.web_dir)
     // The lifeline: the host keeps the write end (in `Child::stdin`) open for
     // as long as it lives and never writes to it.
     .stdin(Stdio::piped())
@@ -491,7 +547,7 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
     cmd.env(crate::bridge::wallet::ENV_SIGNER, signer);
   }
 
-  let expected = available_listeners(port, TcpListener::bind)
+  let expected = startup_listeners(port, TcpListener::bind)
     .map_err(|kind| origin::unavailable(port, kind, |line| log_host(app, line)))?;
   let mut tree =
     ChildTree::spawn(cmd).map_err(|e| format!("could not start {}: {e}", paths.node.display()))?;
@@ -674,6 +730,22 @@ fn available_listeners<T>(
     Err(e) if ipv6_absent(&e) => Ok(Listeners::Ipv4Only),
     Err(e) => Err(e.kind()),
   }
+}
+
+// On a fast Linux relaunch the second preflight can see AddrInUse even
+// though the earlier check succeeded and the port becomes free again in
+// milliseconds. Recheck the same pair once on the server thread. Never
+// change the saved origin or contact an unverified listener.
+fn startup_listeners<T>(
+  port: u16,
+  bind: impl Fn(SocketAddr) -> std::io::Result<T>,
+) -> Result<Listeners, std::io::ErrorKind> {
+  let first = available_listeners(port, &bind);
+  if cfg!(target_os = "linux") && matches!(first, Err(std::io::ErrorKind::AddrInUse)) {
+    std::thread::sleep(Duration::from_millis(100));
+    return available_listeners(port, bind);
+  }
+  first
 }
 
 fn port_is_free(port: u16) -> Result<(), std::io::ErrorKind> {
@@ -883,9 +955,37 @@ mod tests {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     assert!(port_is_free(port).is_err());
+    assert!(startup_listeners(port, TcpListener::bind).is_err());
     if let Ok(other) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
       assert!(port_is_free(other.local_addr().unwrap().port()).is_err());
     }
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn startup_rechecks_the_same_port_only_after_a_conflict() {
+    use std::io::ErrorKind;
+    let calls = std::cell::Cell::new(0);
+    let result = startup_listeners(6529, |addr| {
+      assert_eq!(addr.port(), 6529);
+      assert!(addr.ip().is_loopback());
+      let n = calls.get();
+      calls.set(n + 1);
+      if n == 1 {
+        return Err(ErrorKind::AddrInUse.into());
+      }
+      Ok(())
+    });
+    assert_eq!(result, Ok(Listeners::Both));
+    assert_eq!(calls.get(), 4);
+
+    calls.set(0);
+    let result = startup_listeners::<()>(6529, |_| {
+      calls.set(calls.get() + 1);
+      Err(ErrorKind::PermissionDenied.into())
+    });
+    assert_eq!(result, Err(ErrorKind::PermissionDenied));
+    assert_eq!(calls.get(), 1);
   }
 
   #[test]
@@ -1084,6 +1184,38 @@ mod tests {
     assert!(req.contains("\r\nHost: localhost:7721\r\n"));
     // /favicon.ico would be routed to a profile page ("/[user]").
     assert!(!req.contains("favicon.ico"));
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn node_keeps_the_utf8_alias_for_a_split_mount_name() {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+
+    let base = std::env::temp_dir().join(format!("desktop-6529-test-{}", seed()));
+    fs::create_dir(&base).unwrap();
+    let mount = base.join(std::ffi::OsStr::from_bytes(b".mount_6529 \xce"));
+    fs::create_dir(&mount).unwrap();
+    fs::write(mount.join(ENTRY_FILE), "").unwrap();
+    let dir = fs::File::open(&mount).unwrap();
+    let alias = PathBuf::from(format!(
+      "/proc/{}/fd/{}",
+      std::process::id(),
+      dir.as_raw_fd()
+    ));
+    let mut paths = WebPaths {
+      entry: entry_in(&alias).unwrap(),
+      web_dir: alias.clone(),
+      node: "node".into(),
+    };
+    let mut cmd = Command::new(&paths.node);
+    linux_node_paths(&mut cmd, &mut paths);
+    assert_eq!(paths.entry, alias.join(ENTRY_FILE));
+    assert_eq!(paths.web_dir, alias);
+    assert_eq!(
+      cmd.get_args().collect::<Vec<_>>(),
+      ["--preserve-symlinks", "--preserve-symlinks-main"]
+    );
+    fs::remove_dir_all(base).unwrap();
   }
 
   #[test]
