@@ -279,7 +279,14 @@ pub fn build_main_window(
     .disable_drag_drop_handler()
     // Main frame only (WKUserScript forMainFrameOnly). WebView2 injects it
     // into every frame regardless; the script itself returns in frames.
-    .initialization_script(bridge::INIT_SCRIPT)
+    // Replace the compile-time origin check with one that also verifies the
+    // port, so a frame from a different localhost service does not see the
+    // bridge JS objects (defense-in-depth; the Tauri ACL already blocks
+    // commands from other origins).
+    .initialization_script(&bridge::INIT_SCRIPT.replace(
+      "window.location.hostname !== \"localhost\") return;",
+      &format!("window.location.hostname !== \"localhost\" || window.location.port !== \"{port}\") return;"),
+    ))
     // Top-level navigations only (see the module comment).
     .on_navigation(move |url| {
       if is_app_url(url, port) || is_builtin_url(url) {
