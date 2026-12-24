@@ -17,22 +17,22 @@ pub(super) fn apply(
       "Change update settings in 6529 Desktop?\n\n{}\n{}\n\n\
        Desktop will no longer install updates automatically. \
        You’ll need to install security updates yourself.",
-      setting("Check for new releases", check),
-      setting("Install updates automatically", auto),
+      match check {
+        Some(false) => "Turn off “Check for new releases”.",
+        Some(true) => "Turn on “Check for new releases”.",
+        None => "Leave “Check for new releases” unchanged.",
+      },
+      match auto {
+        Some(false) => "Turn off “Install updates automatically”.",
+        Some(true) => "Turn on “Install updates automatically”.",
+        None => "Leave “Install updates automatically” unchanged.",
+      },
     );
     if !confirm(message) {
       return Err("Update settings unchanged.".into());
     }
   }
   save()
-}
-
-fn setting(label: &str, change: Option<bool>) -> String {
-  match change {
-    Some(false) => format!("Turn off “{label}”."),
-    Some(true) => format!("Turn on “{label}”."),
-    None => format!("Leave “{label}” unchanged."),
-  }
 }
 
 #[cfg(test)]
@@ -55,8 +55,17 @@ mod tests {
         auto,
         |message| {
           asked = true;
-          assert!(message.contains(&setting("Check for new releases", check)));
-          assert!(message.contains(&setting("Install updates automatically", auto)));
+          for (label, value) in [
+            ("Check for new releases", check),
+            ("Install updates automatically", auto),
+          ] {
+            let expected = match value {
+              Some(false) => format!("Turn off “{label}”."),
+              Some(true) => format!("Turn on “{label}”."),
+              None => format!("Leave “{label}” unchanged."),
+            };
+            assert!(message.lines().any(|line| line == expected));
+          }
           false
         },
         || panic!("cancelled settings must not be saved"),

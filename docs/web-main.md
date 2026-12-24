@@ -21,8 +21,10 @@ features, including [browser wallet requests](wallet-forwarding.md).
 [The Desktop content security policy](../web/desktop-csp.cjs) controls which
 scripts run and which services the website can reach. During assembly,
 Desktop records a hash of each startup script and the inline data on each
-prerendered page. For pages it renders on demand, the server gives Next.js
-a fresh nonce for each response.
+prerendered page. The API documentation uses a separate website build. Desktop
+checks its startup scripts separately. Links to the exported HTML files open
+the corresponding documentation pages. For pages it renders on demand, the
+server gives Next.js a fresh nonce for each response.
 
 ## Prepare logs for support
 
@@ -33,19 +35,36 @@ a port conflict, follow its port recovery steps. For other startup errors, open
 remaining account details or local paths. The editor works locally and leaves your
 original log unchanged.
 
-The startup page appears before the website loads. Desktop currently uses
-English for the error message, instructions, log controls, status text and
-native error messages in every locale. The Desktop team needs to select
-translations from the system language at startup and retain English for
-languages without a translation.
+## Language support
+
+Changing the website language leaves some Desktop messages in English.
+
+- The startup page appears before the website loads. The recovery steps,
+  log controls and native errors tell you how to reopen the app.
+- When you open too many links at once, the notice tells you when to try
+  again. Desktop marks this text as English for screen readers.
+- The sign-in prompt names the account and the type of device you chose
+  and asks you to confirm. The update prompt lists the settings you chose
+  and explains how they affect automatic installs.
+
+Windows uses the system language for its dialog buttons. On macOS and Linux
+the buttons read **Cancel** and **Continue**. Until these messages have
+translations, choose **Cancel** if you are unsure what the prompt means.
+
+The Desktop team owns translation of these messages. Use the system
+language at startup and the website language for requests made after
+startup. Keep English as the fallback when a translation is missing.
+The website and app need to agree on message codes before the website can
+translate the results of these requests.
 
 ## Review a website change
 
 Record the source revision and the digest of the assembled web bundle.
 Open the page in a packaged Desktop build and use its controls. A page can
 return HTTP 200 and display text even if its buttons never become active.
-Check the home page, the browser sign-in prompt and a Wave. If a frontend
-update changes how Next.js starts, review the scripts and run the
+Check the home page, the browser sign-in prompt and a Wave. Open Search in
+the API documentation and select a result. If a frontend update changes
+how Next.js starts, review the scripts and run the
 [server tests](../web/server.test.mjs) against the new bundle.
 
 For a network operation, check

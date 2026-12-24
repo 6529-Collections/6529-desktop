@@ -315,20 +315,18 @@ impl NativeAuth {
 
     // Use only the selected profile and fixed labels in the native dialog.
     // Do not hold the profile or session lock while the user decides.
-    let target = match req.target_client_type.as_str() {
-      c::DESKTOP => "another computer",
-      c::NATIVE => "a mobile device",
+    let question = match req.target_client_type.as_str() {
+      c::DESKTOP => "Create a sign-in code for another computer?",
+      c::NATIVE => "Create a sign-in code for a mobile device?",
       _ => return Err(msg::INVALID_SHARE_REQUEST.into()),
     };
-    let setup = if req.encrypted_device_setup.is_some() {
-      " This also shares your encrypted device setup."
+    let warning = if req.encrypted_device_setup.is_some() {
+      "Anyone with the code can sign in to this account. \
+       This also shares your encrypted device setup. Only continue for your own device."
     } else {
-      ""
+      "Anyone with the code can sign in to this account. Only continue for your own device."
     };
-    if !confirm(format!(
-      "Create a sign-in code for {target}?\n\nAccount\n{address}\n\n\
-       Anyone with the code can sign in to this account.{setup} Only continue for your own device."
-    )) {
+    if !confirm(format!("{question}\n\nAccount\n{address}\n\n{warning}")) {
       return Err("Connection sharing canceled".into());
     }
     let response = self.with_source_proof(req.source.as_ref(), |source| {
@@ -417,15 +415,10 @@ impl NativeAuth {
       .active
       .lock()
       .map_err(|_| "Profile state unavailable")?;
-    let mut state = self
+    let state = self
       .profiles
       .restore(&backend, current, &|a| self.has_desktop_session(a))?;
     *active = state.active_address.clone();
-    for profile in &mut state.accounts {
-      if state.active_address.as_ref() != Some(&profile.address) {
-        profile.jwt = None;
-      }
-    }
     Ok(state.to_value())
   }
 

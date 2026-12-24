@@ -10,12 +10,14 @@ const recovery = new Map([
   ["?reserved", "Your computer won't let 6529 Desktop use its saved port. Restart your computer, then open 6529 Desktop again."],
 ]);
 const message = recovery.get(window.location.search);
+if (!message || window.location.search === "?busy") {
+  document.getElementById("logs").hidden = false;
+}
 if (message) {
   const detail = document.getElementById("detail");
   detail.textContent = message;
   detail.hidden = false;
 } else {
-  document.querySelector("main h1").hidden = false;
   document.querySelector("main p").hidden = false;
   document.querySelector("details").hidden = false;
   const excerpt = document.getElementById("excerpt");

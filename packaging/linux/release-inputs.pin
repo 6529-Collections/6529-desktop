@@ -13,4 +13,4 @@ engine_src_sha256=8d3f586381da062c2116eb381233546b8b7681a6300d3fbc693d111a32011f
 # web_zip_sha256: SHA-256 of the web-<10 hex>.zip of the `Web bundle` run
 # the release is built from (the run's SHA256SUMS line). Empty: the release
 # job refuses to build until the release commit sets it.
-web_zip_sha256=275faee85720cb4674b46f8473443033bdee0f379e9dbfa8158e1076a632c78e
+web_zip_sha256=477758576bad41e0205303bf277c3f63d2f58dc67396577d3f3a744b3b873229

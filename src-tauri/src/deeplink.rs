@@ -729,14 +729,60 @@ pub fn handler_desktop_entry(name: &str, exec: &str, scheme: &str) -> String {
 ///   environment (bridge::external::host_command).
 #[cfg(target_os = "linux")]
 mod linux_handler {
-  use std::process::Stdio;
+  use std::io::{self, Read};
+  use std::os::fd::OwnedFd;
+  use std::os::unix::net::UnixStream;
+  use std::os::unix::process::CommandExt;
+  use std::process::Command;
   use std::sync::Mutex;
+  use std::time::{Duration, Instant};
 
   use tauri::{AppHandle, Manager, Runtime};
 
   use crate::bridge::external::host_command;
 
   static REGISTRATION: Mutex<()> = Mutex::new(());
+
+  // Share one budget across the query, renewal and confirmation. A stalled
+  // helper must release the registration lock before the next wallet request.
+  fn run(cmd: &mut Command, deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+      return Err(io::ErrorKind::TimedOut.into());
+    }
+    let mut child = cmd.process_group(0).spawn()?;
+    let err = loop {
+      match child.try_wait() {
+        Ok(Some(status)) if status.success() => return Ok(()),
+        Ok(Some(status)) => return Err(io::Error::other(format!("exited with {status}"))),
+        Ok(None) => {
+          let left = deadline.saturating_duration_since(Instant::now());
+          if left.is_zero() {
+            break io::ErrorKind::TimedOut.into();
+          }
+          std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+        Err(e) => break e,
+      }
+    };
+    // SAFETY: this child leads a private process group and has not been reaped.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(err)
+  }
+
+  fn query(cmd: &mut Command, deadline: Instant) -> io::Result<Vec<u8>> {
+    // Read only the short selection after the command exits. A descendant
+    // holding stdout open cannot keep registration waiting for EOF.
+    let (read, write) = UnixStream::pair()?;
+    read.set_nonblocking(true)?;
+    let result = run(cmd.stdout(OwnedFd::from(write)), deadline);
+    cmd.stdout(std::process::Stdio::null());
+    result?;
+    let mut bytes = Vec::new();
+    read.take(1024).read_to_end(&mut bytes)?;
+    Ok(bytes)
+  }
 
   fn selected(file: &str, stdout: &[u8]) -> bool {
     stdout.strip_suffix(b"\n").unwrap_or(stdout) == file.as_bytes()
@@ -769,6 +815,7 @@ mod linux_handler {
     let _guard = REGISTRATION
       .try_lock()
       .map_err(|_| "scheme registration unavailable")?;
+    let deadline = Instant::now() + Duration::from_secs(4);
     // The AppImage, only when this program runs from it (an inherited
     // APPIMAGE would point links at another program); else this program.
     let exec = match crate::bridge::external::this_appimage().and_then(|(_, img)| img) {
@@ -793,24 +840,30 @@ mod linux_handler {
     let entry = super::handler_desktop_entry(&name, &exec, scheme);
     let path = dir.join(&file);
     let mime = format!("x-scheme-handler/{scheme}");
-    let renew = || install(&dir, &file, &mime, &entry);
+    let renew = || install(&dir, &file, &mime, &entry, deadline);
     if !for_wallet {
       return renew();
     }
     let can_register = std::env::var(super::ENV_REGISTER_SCHEME).as_deref() != Ok("0")
       && !(cfg!(debug_assertions) && scheme == super::PRODUCTION_SCHEME);
     let owns = || {
-      host_command("xdg-mime")
-        .args(["query", "default", mime.as_str()])
-        .stdout(Stdio::piped())
-        .output()
-        .is_ok_and(|out| out.status.success() && selected(&file, &out.stdout))
+      query(
+        host_command("xdg-mime").args(["query", "default", mime.as_str()]),
+        deadline,
+      )
+      .is_ok_and(|out| selected(&file, &out))
         && std::fs::read_to_string(&path).ok().as_deref() == Some(entry.as_str())
     };
     ensure_owner(can_register, owns, renew)
   }
 
-  fn install(dir: &std::path::Path, file: &str, mime: &str, entry: &str) -> Result<(), String> {
+  fn install(
+    dir: &std::path::Path,
+    file: &str,
+    mime: &str,
+    entry: &str,
+    deadline: Instant,
+  ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(file);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(entry) {
@@ -820,22 +873,40 @@ mod linux_handler {
     }
     // The MIME cache is an optimisation: a missing or failing tool is not
     // an error (the handler file and `xdg-mime` are what count).
-    let _ = host_command("update-desktop-database").arg(dir).status();
-    let status = host_command("xdg-mime")
-      .args(["default", file, mime])
-      .status()
-      .map_err(|e| format!("xdg-mime: {e}"))?;
-    if status.success() {
-      Ok(())
-    } else {
-      Err(format!("xdg-mime exited with {status}"))
-    }
+    let cache_deadline = deadline.min(Instant::now() + Duration::from_secs(1));
+    let _ = run(
+      host_command("update-desktop-database").arg(dir),
+      cache_deadline,
+    );
+    run(
+      host_command("xdg-mime").args(["default", file, mime]),
+      deadline,
+    )
+    .map_err(|e| format!("xdg-mime: {e}"))
   }
 
   #[cfg(test)]
   mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn registration_expires_and_the_next_request_can_query_again() {
+      let deadline = Instant::now() + Duration::from_millis(150);
+      {
+        let _guard = REGISTRATION.try_lock().unwrap();
+        let stalled = query(host_command("sleep").arg("15"), deadline);
+        assert_eq!(stalled.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let expired = run(&mut host_command("true"), deadline);
+        assert_eq!(expired.unwrap_err().kind(), io::ErrorKind::TimedOut);
+      }
+      let _guard = REGISTRATION.try_lock().unwrap();
+      let ready = query(
+        host_command("printf").arg("desktop-handler.desktop\n"),
+        Instant::now() + Duration::from_secs(3),
+      );
+      assert!(selected("desktop-handler.desktop", &ready.unwrap()));
+    }
 
     #[test]
     fn wallet_return_requires_one_exact_desktop_id() {

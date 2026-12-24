@@ -60,7 +60,12 @@ const streamHelpers = new Set([
   "'sha256-QAlSewaQLi/NPCznjAZSyvQ72heD0VdxmNDDkZeCxgc='",
 ]);
 
-function scripts(document) {
+// The separately built API site sets its theme before hydration. Some of
+// its streamed pages also contain a second React completion marker.
+const docsTheme = "'sha256-fiCnvjFGO51pH+NX+M8ZPHehgAdeQMUG14r1uhqUwyk='";
+const docsCompletion = "'sha256-p7GE78bbMHDrE4IWzpiMSttAsTpUu7wwi5/wvnH54Os='";
+
+function scripts(document, docs = false) {
   const head = [];
   const flight = new Set();
   let runtime;
@@ -77,13 +82,38 @@ function scripts(document) {
         if (!streamHelpers.has(digest)) throw new Error("Review the website streaming helpers");
         flight.add(digest);
       } else if (isFlightData(text)) flight.add(hash(text));
-      else if (inHead && text) head.push({ id: attrs.id || "", text });
+      else if (docs && text) {
+        const digest = hash(text);
+        if (digest !== docsTheme && digest !== docsCompletion) {
+          throw new Error("Review the API documentation inline scripts");
+        }
+        flight.add(digest);
+      } else if (inHead && text) head.push({ id: attrs.id || "", text });
       return;
     }
     for (const child of node.childNodes || []) visit(child, inHead || node.tagName === "head");
   }
   visit(document, false);
   return { head, runtime, flight: [...flight] };
+}
+
+function addDocsRoutes(routes, docsAliases, apiDir, parse) {
+  let bootstrap;
+  for (const file of fs.readdirSync(apiDir, { recursive: true })) {
+    const segments = file.split(path.sep);
+    if (!file.endsWith(".html") || segments.at(-1) === "404.html" ||
+        segments.some((name) => name.startsWith("_"))) continue;
+    const page = scripts(parse(fs.readFileSync(path.join(apiDir, file), "utf8")), true);
+    bootstrap ??= page.runtime;
+    if (!page.runtime || bootstrap !== page.runtime || !page.flight.length) {
+      throw new Error("Review the API documentation runtime");
+    }
+    const name = segments.join("/");
+    const route = name === "index.html" ? "/tools/api" : "/tools/api/" + name.slice(0, -5);
+    routes[route] = [...page.flight, page.runtime];
+    docsAliases["/tools/api/" + name] = route;
+  }
+  if (!routes["/tools/api"]) throw new Error("Missing API documentation index");
 }
 
 function connectionSources(runtime) {
@@ -111,7 +141,7 @@ function connectionSources(runtime) {
 
 // Assembly only. The website provides parse5. No script text from a live
 // response, request or public upload enters the manifest.
-function buildProfile(appDir, parse, runtime, site) {
+function buildProfile(appDir, parse, runtime, site, apiDir) {
   const routes = Object.create(null);
   let startup;
   let bootstrap;
@@ -127,10 +157,12 @@ function buildProfile(appDir, parse, runtime, site) {
     }
   }
   if (!startup || !routes["/about"]) throw new Error("Missing Desktop startup or prerendered page data");
+  const docsAliases = Object.create(null);
+  if (apiDir && fs.existsSync(apiDir)) addDocsRoutes(routes, docsAliases, apiDir, parse);
   if (!/(?:^|;)\s*script-src\s/i.test(site) || /(?:^|;)\s*script-src-(?:elem|attr)\s/i.test(site)) {
     throw new Error("Review the website script directives before Desktop assembly");
   }
-  return { site, startup, routes, connect: connectionSources(runtime) };
+  return { site, startup, routes, docsAliases, connect: connectionSources(runtime) };
 }
 
 function forRequest(req, profile) {

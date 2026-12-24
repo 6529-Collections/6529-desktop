@@ -367,7 +367,7 @@ function hasAppHost(req) {
 
 // Wraps Next's request listener with the additions above. Same for both
 // layouts.
-function frontListener(listener, { origins, favicon, keepCsp, desktopPolicy }) {
+function frontListener(listener, { origins, favicon, keepCsp, desktopPolicy, docsAliases }) {
   return function desktopFront(req, res) {
     if (!hasAppHost(req)) {
       res.writeHead(400, { "Content-Length": "0", Connection: "close" });
@@ -376,6 +376,17 @@ function frontListener(listener, { origins, favicon, keepCsp, desktopPolicy }) {
     }
     if (serveFavicon(req, res, favicon)) {
       return undefined;
+    }
+    // The static API site renders its navigation for extensionless page
+    // URLs. Visiting the raw HTML path makes React redraw that navigation.
+    if (docsAliases && (req.method === "GET" || req.method === "HEAD")) {
+      const file = req.url.split("?", 1)[0];
+      if (Object.hasOwn(docsAliases, file)) {
+        const location = docsAliases[file] + req.url.slice(file.length);
+        res.writeHead(307, { Location: location, "Content-Length": "0" });
+        res.end();
+        return undefined;
+      }
     }
     localizeRedirects(res, origins);
     if (desktopPolicy) {
@@ -395,13 +406,16 @@ function rewritesCsp(layout, env = process.env) {
 
 function frontOptions(layout) {
   let desktopPolicy;
+  let docsAliases;
   if (layout === "standalone") {
     const { forRequest } = require("./desktop-csp.cjs");
     const profile = JSON.parse(fs.readFileSync(path.join(webDir, "desktop-csp.json"), "utf8"));
     desktopPolicy = (req) => forRequest(req, profile);
+    docsAliases = profile.docsAliases;
   }
   return {
     desktopPolicy,
+    docsAliases,
     origins: siteOrigins(webDir),
     favicon: loadFavicon(publicDirOf(webDir, layout)),
     keepCsp: !rewritesCsp(layout),

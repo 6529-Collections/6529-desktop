@@ -10,7 +10,9 @@ const script = resource("error.js");
 
 function render(search, hash = "") {
   assert.match(page, /<script src="error\.js" defer>/);
-  const detail = { hidden: page.includes('<pre id="detail" hidden>'), textContent: "" };
+  assert.match(page, /<h1>6529 Desktop could not start<\/h1>/);
+  const detail = { hidden: page.includes('<p id="detail" hidden>'), textContent: "" };
+  const logs = { hidden: page.includes('<section id="logs" hidden>') };
   const details = { hidden: page.includes("<details hidden>") };
   const heading = { hidden: page.includes("<h1 hidden>") };
   const advice = { hidden: page.includes("<p hidden>") };
@@ -18,11 +20,11 @@ function render(search, hash = "") {
   const review = {};
   const redact = { addEventListener(event, handler) { this[event] = handler; } };
   const document = {
-    getElementById: (id) => ({ detail, excerpt, review, redact })[id],
+    getElementById: (id) => ({ detail, logs, excerpt, review, redact })[id],
     querySelector: (selector) => ({ "main h1": heading, "main p": advice, details })[selector],
   };
   vm.runInNewContext(script, { document, window: { location: { search, hash } } });
-  return { detail, details, heading, advice, excerpt, review, redact };
+  return { detail, logs, details, heading, advice, excerpt, review, redact };
 }
 
 for (const [code, instruction] of [
@@ -36,11 +38,12 @@ for (const [code, instruction] of [
   ["reserved", "use its saved port"],
 ]) {
   test(code + " shows only the bundled recovery instruction", () => {
-    const { detail, heading, advice, details } = render("?" + code, "#Local%20diagnostic");
+    const { detail, logs, heading, advice, details } = render("?" + code, "#Local%20diagnostic");
     assert.equal(detail.hidden, false);
     assert.ok(detail.textContent.includes(instruction));
     assert.equal(detail.textContent, render("?" + code).detail.textContent);
-    assert.equal(heading.hidden, true);
+    assert.equal(heading.hidden, false);
+    assert.equal(logs.hidden, code !== "busy");
     assert.equal(advice.hidden, true);
     assert.equal(details.hidden, true);
   });
@@ -48,11 +51,12 @@ for (const [code, instruction] of [
 
 test("unknown codes and old links show generic advice without diagnostic text", () => {
   for (const search of ["", "?port", "?unknown", "?save-extra"]) {
-    const { detail, heading, advice, details } = render(search, "#Local%20diagnostic%25");
+    const { detail, logs, heading, advice, details } = render(search, "#Local%20diagnostic%25");
     assert.equal(detail.hidden, true);
     assert.equal(detail.textContent, "");
     assert.equal(heading.hidden, false);
     assert.equal(advice.hidden, false);
+    assert.equal(logs.hidden, false);
     assert.equal(details.hidden, false);
   }
 });

@@ -103,10 +103,18 @@ test("external links share one temporary notice and do not retry automatically",
   assert.deepEqual(calls, [null, "chrome", "firefox", "brave", null]);
   assert.equal(notices.length, 1);
   assert.equal(notices[0].role, "status");
+  assert.equal(notices[0].lang, "en");
+  assert.equal(notices[0].dir, "ltr");
+  assert.ok(!notices[0].textContent);
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms > 0);
+  timers.shift().fn();
   assert.equal(notices[0].textContent, "Too many links at once. Wait five seconds and try again.");
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, 5000);
+  const notice = notices[0];
   timers[0].fn();
+  assert.equal(notice.textContent, "");
   assert.equal(notices.length, 0);
   assert.equal(calls.length, 5);
 });

@@ -639,6 +639,7 @@ const desktopCsp = buildProfile(
   requireFromSite("parse5").parse,
   runtime,
   siteCsp,
+  path.join(outDir, "public", "tools", "api"),
 );
 fs.writeFileSync(path.join(outDir, "desktop-csp.json"), JSON.stringify(desktopCsp) + "\n");
 fs.copyFileSync(path.join(webDir, "desktop-csp.cjs"), path.join(outDir, "desktop-csp.cjs"));

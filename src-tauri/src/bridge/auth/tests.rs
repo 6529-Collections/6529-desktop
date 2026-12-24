@@ -629,35 +629,44 @@ fn profiles_round_trip_and_drop_signed_out_accounts() {
   assert_eq!(restored["activeAddress"], ADDR_LC);
   assert_eq!(restored["accounts"][0]["jwt"], session["access_token"]);
   assert_eq!(restored["accounts"][1]["address"], other);
-  assert_eq!(restored["accounts"][1].get("jwt"), Some(&Value::Null));
+  assert_eq!(restored["accounts"][1]["jwt"], "legacy");
   assert_no_token_leak(&h.api, &restored);
   // Saved: a fresh page state is ignored on the next restore.
   let empty = json!({ "version": 1, "accounts": [], "activeAddress": null });
   assert_eq!(h.auth.restore_profiles(&empty).unwrap(), restored);
-  let mut switched = state.clone();
+  // The website saves the restored accounts again on profile changes.
+  // It needs both profiles for unread counts, even before switching.
+  h.auth.save_profiles(&restored).unwrap();
+  let mut switched = h.auth.restore_profiles(&empty).unwrap();
+  assert_eq!(switched, restored);
   switched["activeAddress"] = json!(other);
   h.auth.save_profiles(&switched).unwrap();
   let selected = h.auth.restore_profiles(&empty).unwrap();
   assert_eq!(selected["activeAddress"], other);
-  assert_eq!(selected["accounts"][0].get("jwt"), Some(&Value::Null));
+  assert_eq!(selected["accounts"][0]["jwt"], session["access_token"]);
   assert_eq!(selected["accounts"][0]["profileHandle"], "h1");
   assert_eq!(selected["accounts"][0]["authSessionVersion"], "v2");
   assert_eq!(selected["accounts"][1]["jwt"], "legacy");
   assert_no_token_leak(&h.api, &selected);
+  h.auth.save_profiles(&restored).unwrap();
+  assert_eq!(h.auth.restore_profiles(&empty).unwrap(), restored);
   // After logout the v2 account has no session and is dropped.
   h.auth
     .remove_refresh_token(&json!({ "client_address": ADDR }))
     .unwrap();
-  h.auth.save_profiles(&state).unwrap();
+  h.auth.save_profiles(&restored).unwrap();
   let after = h.auth.restore_profiles(&empty).unwrap();
   assert_eq!(after["accounts"].as_array().unwrap().len(), 1);
   assert_eq!(after["accounts"][0]["address"], other);
   assert_eq!(after["activeAddress"], Value::Null);
-  assert_eq!(after["accounts"][0].get("jwt"), Some(&Value::Null));
+  assert_eq!(after["accounts"][0]["jwt"], "legacy");
+  assert_no_token_leak(&h.api, &after);
   assert!(h.auth.check_restart_allowed().is_err());
   // Profile file on disk holds ciphertext only.
   let text = std::fs::read_to_string(h.auth.profiles().file()).unwrap();
   assert!(!text.contains("legacy") && !text.contains(other));
+  h.auth.save_profiles(&empty).unwrap();
+  assert_eq!(h.auth.restore_profiles(&state).unwrap(), empty);
 }
 
 #[test]

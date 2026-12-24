@@ -10,9 +10,17 @@
 <body>
 <header class="titlebar" data-desktop-drag-region><span class="titlebar-name">6529 Desktop</span></header>
 <main>
-<h1 hidden>6529 Desktop could not start</h1>
+<h1>6529 Desktop could not start</h1>
 <p hidden>The built-in web server did not start. Restart the app. If this keeps happening, check web-server.log in the app log folder. Remove personal details, local paths and account data from any excerpt before sharing it with the 6529 team.</p>
-<pre id="detail" hidden></pre>
+<p id="detail" hidden></p>
+<section id="logs" hidden>
+<h2>Where to find web-server.log</h2>
+<ul>
+<li>Windows <code>%LOCALAPPDATA%\io.6529.desktop\logs</code></li>
+<li>macOS <code>~/Library/Logs/io.6529.desktop</code></li>
+<li>Linux <code>~/.local/share/io.6529.desktop/logs</code> or <code>$XDG_DATA_HOME/io.6529.desktop/logs</code> if you set that variable.</li>
+</ul>
+</section>
 <details hidden>
 <summary>Prepare a log excerpt to share</summary>
 <p>Paste only the lines you need. This tool runs locally. Review the result for names, account details, and other private information before copying it.</p>

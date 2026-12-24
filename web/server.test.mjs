@@ -245,6 +245,33 @@ test("front requires one loopback Host on the listening port before serving any 
   }
 });
 
+test("front: only exported API pages redirect to the rendered path", () => {
+  const docsAliases = {
+    "/tools/api/index.html": "/tools/api",
+    "/tools/api/topics/keys.html": "/tools/api/topics/keys",
+  };
+  const front = server.frontListener((req, res) => { res.next = true; }, {
+    origins: new Set(), favicon: null, keepCsp: true, docsAliases,
+  });
+  function serve(url, method = "GET") {
+    const res = {
+      writeHead(code, headers) { this.code = code; this.location = headers.Location; },
+      end() { this.ended = true; },
+    };
+    front({ ...frontRequest(url, ["localhost:43127"]), method }, res);
+    return res;
+  }
+  const index = serve("/tools/api/index.html?lang=fr");
+  assert.equal(index.code, 307);
+  assert.equal(index.location, "/tools/api?lang=fr");
+  assert.ok(index.ended && !index.next);
+  assert.equal(serve("/tools/api/topics/keys.html", "HEAD").location, "/tools/api/topics/keys");
+  assert.ok(serve("/tools/api/topics/keys.html", "POST").next);
+  for (const route of ["/tools/api", "/tools/api/other.html", "/tools/api/404.html", "/other.html"]) {
+    assert.ok(serve(route).next);
+  }
+});
+
 test("front: favicon first, then redirects and CSP on Next's response", () => {
   const { frontListener } = server;
   const calls = [];
@@ -344,6 +371,34 @@ function assembledPolicy(t) {
     return page;
   };
   assert.throws(() => desktopCsp.buildProfile(root, unknownHelper, runtime, sitePolicy), /website streaming helpers/);
+  const docs = mkdtempSync(path.join(tmpdir(), "desktop-docs-"));
+  t.after(() => rmSync(docs, { recursive: true, force: true }));
+  mkdirSync(path.join(docs, "topics"));
+  for (const name of ["index", "topics/keys", "_not-found", "404"]) {
+    writeFileSync(path.join(docs, name + ".html"), "docs/" + name);
+  }
+  const parseBoth = (name, extra) => name.startsWith("docs/") ? { childNodes: [
+    script(original.replace("runtime.js", "docs.js"), "_R_"),
+    script('self.__next_f.push([1,"' + name + '"])'),
+    script('$RC("B:1","S:1")'),
+    ...(extra ? [script(extra)] : []),
+  ] } : parse(name);
+  const combined = desktopCsp.buildProfile(root, parseBoth, runtime, sitePolicy, docs);
+  const docsHome = combined.routes["/tools/api"];
+  const keys = combined.routes["/tools/api/topics/keys"];
+  assert.equal(docsHome.length, 3);
+  assert.notEqual(docsHome.at(-1), combined.routes["/about"].at(-1));
+  assert.deepEqual({ ...combined.docsAliases }, {
+    "/tools/api/index.html": "/tools/api",
+    "/tools/api/topics/keys.html": "/tools/api/topics/keys",
+  });
+  assert.equal(combined.routes["/tools/api/404.html"], undefined);
+  assert.equal(combined.routes["/tools/api/_not-found"], undefined);
+  const policy = desktopCsp.forRequest({ url: "/tools/api/?lang=fr", headers: {} }, combined)(sitePolicy, 200);
+  assert.ok(docsHome.every((token) => policy.includes(token)));
+  assert.ok(!policy.includes(keys[0]));
+  assert.throws(() => desktopCsp.buildProfile(root, (name) => parseBoth(name, "other()"),
+    runtime, sitePolicy, docs), /documentation inline scripts/);
   header.pop();
   assert.throws(() => desktopCsp.buildProfile(root, parse, runtime, sitePolicy), /startup scripts/);
   return JSON.parse(JSON.stringify(profile));
@@ -822,7 +877,11 @@ for (const webDist of webDists) {
 for (const webDist of webDists.filter((dir) => server.bundleLayout(dir) === "standalone")) {
   test("standalone pages authorize the inline data Next sends for hydration", { timeout: 180_000 }, async (t) => {
     const origin = await startServer(t, webDist);
-    const prerendered = ["/about", "/browser-connector", "/network", "/capital"];
+    const index = await fetch(origin + "/tools/api/index.html?test=1", { redirect: "manual" });
+    assert.equal(index.status, 307);
+    assert.equal(index.headers.get("location"), "/tools/api?test=1");
+    const docs = ["/tools/api", "/tools/api/authentication"];
+    const prerendered = ["/about", "/browser-connector", "/network", "/capital", ...docs];
     for (const route of [...prerendered, "/waves/05b14183-e153-4e47-bc66-42a0f49102d4"]) {
       const response = await fetch(origin + route, { redirect: "manual" });
       assert.equal(response.status, 200);
@@ -833,7 +892,8 @@ for (const webDist of webDists.filter((dir) => server.bundleLayout(dir) === "sta
       for (const [, attrs, content] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
         const bootstrap = /\bid="_R_"/.test(attrs);
         const streamed = content.startsWith("requestAnimationFrame(function(){$RT=") || content.startsWith("$RB=[];");
-        if (!bootstrap && !streamed && !content.includes("self.__next_f.push(")) continue;
+        const docsInline = docs.includes(route) && content && !/\b(?:type|src)=/.test(attrs);
+        if (!docsInline && !bootstrap && !streamed && !content.includes("self.__next_f.push(")) continue;
         bootstrapped ||= bootstrap;
         const nonce = /\bnonce="([^"]+)"/.exec(attrs)?.[1];
         const digest = createHash("sha256").update(content.replace(/\r\n?/g, "\n")).digest("base64");
