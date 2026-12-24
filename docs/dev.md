@@ -50,12 +50,35 @@ The window displays **6529 Desktop fake web**. Close the window to stop
 the app and the local server. In PowerShell, close the shell after the test
 so the next launch does not inherit the sample settings.
 
+## Launch settings
+
+Only debug builds with the development identifier `io.6529.desktop.dev`
+read the settings below. Desktop checks the identifier before it adds the
+instance name. Use a website and a Node.js executable you trust. The main
+page can call [native commands](frames.md).
+
+| Setting | Effect in a development debug build |
+| --- | --- |
+| `DESKTOP_INSTANCE` | Gives the test instance its own app data and port record. |
+| `DESKTOP_WEB_DIR` | Selects the website directory, including the runtime settings for native sign-in. |
+| `DESKTOP_NODE` | Selects the Node.js executable. Without it, Desktop tries bundled Node.js first and then searches your path. |
+| `DESKTOP_API_ENDPOINT` | Selects the API for native sign-in. Use HTTPS or a local loopback address for HTTP. |
+
+Release builds ignore all four settings. They require the bundled website
+and Node.js. Native sign-in uses the bundled API settings and defaults to
+`https://api.6529.io` when the runtime file is unavailable.
+
+Desktop starts the server with a fresh environment. It supplies the
+loopback address, port, website directory, production mode, telemetry
+setting and [shutdown signal](child-lifeline.md). It also supplies the
+public signer address when available and the Windows directory on Windows.
+
 ## Startup problems
 
 | Symptom | What to check |
 | --- | --- |
 | Missing server | `DESKTOP_WEB_DIR` must contain [server.js](../dev/fake-web/server.js). |
-| Missing Node.js | A debug build looks on your path. You can set `DESKTOP_NODE` to the executable. |
+| Missing Node.js | For the sample site, check your path or set `DESKTOP_NODE` to the executable. |
 | Port already in use | Close the program holding the saved port and reopen Desktop. |
 | Core unavailable | The [engine](engine.md) is optional for this test. |
 

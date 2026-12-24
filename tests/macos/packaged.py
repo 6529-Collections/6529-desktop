@@ -27,9 +27,9 @@ const step = name => fetch('/qualification-' + name, {method: 'POST'});
   await window.api.navigationReady();
   const before = await window.updater.getState();
   await step("settings");
-  const saved = await window.store.get('upgrade-fixture');
+  const saved = await window.store.get('bridge-selftest');
   if (info.app_version === '0.0.900-rehearsal.1') {
-    await window.store.set('upgrade-fixture', 'synthetic');
+    await window.store.set('bridge-selftest', 'synthetic');
     await window.updater.setSettings({check: false, auto: false});
   } else if (info.app_version === '0.0.900-rehearsal.4') {
     await window.updater.setSettings({check: true, auto: true});

@@ -220,11 +220,7 @@ impl ProfileStorage {
   }
 
   pub fn has_restore_failure(&self, backend: &str) -> bool {
-    self
-      .file_lock
-      .lock()
-      .map(|f| f.contains(backend))
-      .unwrap_or(true)
+    self.file_lock.lock().is_ok_and(|f| f.contains(backend))
   }
 
   pub fn save(
@@ -677,6 +673,42 @@ mod tests {
     assert_eq!(restored.accounts.len(), 1);
     assert_eq!(restored.accounts[0].address, A);
     let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn restart_requires_a_recorded_restore_failure() {
+    let dir = temp_dir("restart");
+    let storage = ProfileStorage::new(&dir, Arc::new(MemoryStore::new()));
+    let current = state(json!([]), Value::Null);
+    let all = |_: &str| true;
+    assert!(!storage.has_restore_failure(BACKEND));
+    assert!(storage.restore(BACKEND, &json!({}), &all).is_err());
+    assert!(!storage.has_restore_failure(BACKEND));
+
+    storage.restore(BACKEND, &current, &all).unwrap();
+    let saved = fs::read(storage.file()).unwrap();
+    fs::write(storage.file(), b"{").unwrap();
+    assert!(storage.restore(BACKEND, &current, &all).is_err());
+    assert!(storage.has_restore_failure(BACKEND));
+    assert!(!storage.has_restore_failure("https://other"));
+
+    fs::write(storage.file(), saved).unwrap();
+    storage.restore(BACKEND, &current, &all).unwrap();
+    assert!(!storage.has_restore_failure(BACKEND));
+    let _ = fs::remove_dir_all(dir);
+  }
+
+  #[test]
+  fn unavailable_restore_state_does_not_authorize_restart() {
+    let storage = ProfileStorage::new(Path::new("."), Arc::new(MemoryStore::new()));
+    let lock = &storage.file_lock;
+    let result = std::panic::catch_unwind(|| {
+      let _guard = lock.lock().unwrap();
+      panic!();
+    });
+    assert!(result.is_err());
+    assert!(lock.is_poisoned());
+    assert!(!storage.has_restore_failure(BACKEND));
   }
 
   #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "desktop-6529"
-version = "0.1.0-rc.10"
+version = "0.1.0-rc.11"
 edition = "2021"
 rust-version = "1.96"
 publish = false
@@ -76,6 +76,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_WinTrust",
   "Win32_System_JobObjects",
   "Win32_System_Registry",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
   # titlebar: caption removal, caption buttons (window_chrome/windows.rs).
   "Win32_Graphics_Dwm",
@@ -105,7 +106,7 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "NSURL", "NSURLRequest", "NSUserDefaults", "NSUserNotification"] }
 # titlebar: traffic-light measurement and the title-bar double-click action
 # (window_chrome/macos.rs). The version tao already uses.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSButton", "NSControl", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSBitmapImageRep", "NSButton", "NSControl", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }
 # WKNavigationResponse: frames may not start downloads (window.rs
 # `frames_macos`); objc2-core-foundation: CGFloat setters (window/zoom.rs).
 # wry turns both on already, so the lock does not change.
@@ -118,6 +119,8 @@ libc = "0.2"
 # Linux: the main-frame response guard in front of wry's navigation
 # handler (window.rs `frames_linux`). The version wry 0.57 already uses.
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+# Native confirmation dialogs use the same GTK version as the webview.
+gtk = "=0.18.2"
 # Linux: native notifications through org.freedesktop.Notifications
 # (bridge/notifications.rs `linux`). The version tao already uses.
 dbus = "=0.9.12"

@@ -407,3 +407,34 @@ pub fn check(
     _ => fail,
   }
 }
+
+#[test]
+fn safe_tx_accepts_standalone_publisher_grants_and_revocations_on_each_registry() {
+  use super::abi::Value as AbiValue;
+
+  let function = Function::parse("setPublisher(address,bool)").unwrap();
+  let zero = format!("0x{}", "0".repeat(40));
+  for pin in &PINS {
+    for registry in pin.registries {
+      for authorized in [true, false] {
+        let data = function.encode(&[AbiValue::Address([1; 20]), AbiValue::Bool(authorized)]);
+        let message = json!({
+          "to": registry,
+          "value": "0",
+          "data": format!("0x{}", crypto::hex(&data)),
+          "operation": 0,
+          "safeTxGas": "0",
+          "baseGas": "0",
+          "gasPrice": "0",
+          "gasToken": zero,
+          "refundReceiver": zero,
+          "nonce": "1",
+        });
+        assert_eq!(
+          check(pin, message.as_object().unwrap()),
+          Ok(vec!["governance.setPublisher"])
+        );
+      }
+    }
+  }
+}

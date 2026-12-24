@@ -29,7 +29,7 @@
 // origin only (docs/frames.md): the bridge script installs nothing in frames,
 // and the `main-window` capability is added at runtime with the exact origin.
 
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -101,14 +101,10 @@ pub fn is_app_url(url: &Url, port: u16) -> bool {
   url.scheme() == "http" && url.host_str() == Some("localhost") && url.port() == Some(port)
 }
 
-/// True for the built-in pages bundled from `frontend/` (tauri://localhost on
-/// macOS and Linux, http(s)://tauri.localhost on Windows).
+/// True for the origin Tauri uses for this platform's built-in pages.
 pub fn is_builtin_url(url: &Url) -> bool {
-  match url.scheme() {
-    "tauri" => url.host_str() == Some("localhost"),
-    "http" | "https" => url.host_str() == Some("tauri.localhost"),
-    _ => false,
-  }
+  static BASE: LazyLock<Url> = LazyLock::new(default_builtin_base);
+  url.scheme() == BASE.scheme() && url.host_str() == BASE.host_str() && url.port() == BASE.port()
 }
 
 /// Links that leave the app and open in the system browser or mail client.
@@ -1043,11 +1039,7 @@ fn default_builtin_base() -> Url {
 /// The port is unavailable. Use a separate built-in page with a native
 /// frame, no app bridge, and no navigation to any local server.
 pub fn show_startup_error(app: &AppHandle, reason: &str) -> Result<(), Box<dyn std::error::Error>> {
-  let mut detail = reason.to_owned();
-  if let Ok(dir) = app.path().app_log_dir() {
-    detail.push_str(&format!("\n\nLogs: {}", dir.display()));
-  }
-  let page = format!("{}#{}", error_page(true), error_fragment(&detail));
+  let page = crate::web_server::error_page(None, reason);
   let window = WebviewWindowBuilder::new(app, "startup-error", WebviewUrl::App(page.into()))
     .title(TITLE)
     .inner_size(720.0, 480.0)
@@ -1071,23 +1063,8 @@ pub fn show_startup_error(app: &AppHandle, reason: &str) -> Result<(), Box<dyn s
   Ok(())
 }
 
-// URL parsing drops raw newlines. Let the built-in page's
-// decodeURIComponent restore the exact text.
-fn error_fragment(detail: &str) -> String {
-  detail.replace('%', "%25").replace('\n', "%0A")
-}
-
-// A port message already contains its own recovery instructions.
-fn error_page(port_error: bool) -> &'static str {
-  if port_error {
-    "error.html?port"
-  } else {
-    "error.html"
-  }
-}
-
-/// Shows the built-in error page with `detail` in the main window.
-pub fn show_error(app: &AppHandle, detail: &str, port_error: bool) {
+/// Shows the built-in error page in the main window.
+pub fn show_error(app: &AppHandle, reason: &str) {
   let Some(window) = crate::main_window(app) else {
     return;
   };
@@ -1098,8 +1075,8 @@ pub fn show_error(app: &AppHandle, detail: &str, port_error: bool) {
     Some(current) if is_builtin_url(&current) => current,
     _ => default_builtin_base(),
   };
-  if let Ok(mut url) = base.join(error_page(port_error)) {
-    url.set_fragment(Some(&error_fragment(detail)));
+  let page = crate::web_server::error_page(Some(crate::web_server::port(app)), reason);
+  if let Ok(url) = base.join(page) {
     let _ = window.navigate(url);
   }
 }
@@ -1108,15 +1085,12 @@ pub fn show_error(app: &AppHandle, detail: &str, port_error: bool) {
 mod tests {
   #[test]
   fn startup_error_stays_on_the_builtin_page() {
-    let detail = error_fragment("Port 4321 is busy.\nKeep your saved data.\n100%");
-    let page = format!("{}#{detail}", error_page(true));
-    let url = default_builtin_base().join(&page).unwrap();
+    let page = crate::web_server::error_page(None, "Server failed.\nLocal diagnostic.\n100%");
+    let url = default_builtin_base().join(page).unwrap();
     assert!(is_builtin_url(&url));
     assert_eq!(url.path(), "/error.html");
-    assert_eq!(url.query(), Some("port"));
-    assert_eq!(error_page(false), "error.html");
-    assert!(url.fragment().unwrap().contains("4321"));
-    assert!(url.fragment().unwrap().ends_with("%0A100%25"));
+    assert_eq!(url.query(), None);
+    assert_eq!(url.fragment(), None);
     assert!(!is_builtin_url(&app_origin_url(4321)));
   }
 
@@ -1162,10 +1136,31 @@ mod tests {
   }
 
   #[test]
-  fn builtin_and_external() {
-    assert!(is_builtin_url(&u("http://tauri.localhost/index.html")));
-    assert!(is_builtin_url(&u("tauri://localhost/error.html")));
-    assert!(!is_builtin_url(&u("http://tauri.localhost.evil.example/")));
+  fn builtin_origin_is_exact() {
+    for page in [
+      "http://tauri.localhost/index.html",
+      "http://tauri.localhost:80/error.html?port#detail",
+    ] {
+      assert_eq!(is_builtin_url(&u(page)), cfg!(windows), "{page}");
+    }
+    assert_eq!(
+      is_builtin_url(&u("tauri://localhost/error.html")),
+      !cfg!(windows)
+    );
+    for other in [
+      "http://tauri.localhost:4321/",
+      "https://tauri.localhost/",
+      "https://tauri.localhost:4321/",
+      "tauri://localhost:4321/",
+      "tauri://tauri.localhost/",
+      "http://tauri.localhost.evil.example/",
+    ] {
+      assert!(!is_builtin_url(&u(other)), "{other}");
+    }
+  }
+
+  #[test]
+  fn external_urls() {
     assert!(is_external_url(&u("https://6529.io/")));
     assert!(is_external_url(&u("mailto:hi@example.com")));
     assert!(!is_external_url(&u("file:///C:/Windows/")));
@@ -1196,7 +1191,9 @@ mod tests {
     use MainFrameResponse::*;
     let r = |s: &str| main_frame_response(&u(s), 6529);
     assert_eq!(r("http://localhost:6529/waves"), Allow);
-    assert_eq!(r("tauri://localhost/index.html"), Allow);
+    assert_eq!(main_frame_response(&default_builtin_base(), 6529), Allow);
+    assert_eq!(r("http://tauri.localhost:4321/index.html"), OpenExternal);
+    assert_eq!(r("tauri://localhost:4321/error.html"), Block);
     assert_eq!(r("http://localhost:6530/"), OpenExternal);
     assert_eq!(r("https://6529.io/"), OpenExternal);
     assert_eq!(r("data:text/html,hi"), Block);
@@ -1232,14 +1229,14 @@ mod tests {
     let top = TopUrl::default();
     assert_eq!(top.get(), None);
     assert!(!top.is_app(5963));
-    top.page_load(&u("http://tauri.localhost/index.html"));
+    top.page_load(&default_builtin_base().join("index.html").unwrap());
     assert!(!top.is_app(5963));
     top.page_load(&u("http://localhost:5963/"));
     assert!(top.is_app(5963));
     assert!(!top.is_app(5964));
     top.page_load(&u("http://localhost:5963/waves?x=1"));
     assert_eq!(top.get().unwrap().path(), "/waves");
-    top.page_load(&u("http://tauri.localhost/error.html#boom"));
+    top.page_load(&default_builtin_base().join("error.html#boom").unwrap());
     assert!(!top.is_app(5963));
     assert!(is_builtin_url(&top.get().unwrap()));
     assert!(is_builtin_url(&default_builtin_base()));

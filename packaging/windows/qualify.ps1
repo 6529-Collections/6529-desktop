@@ -170,7 +170,9 @@ function Test-Launch([int]$n, [bool]$before, [bool]$after) {
 }
 
 Invoke-Package 1
-Test-Launch 1 $true $false
+$env:DESKTOP_REHEARSAL_SETTINGS = '0.0.900-rehearsal.1'
+try { Test-Launch 1 $true $false }
+finally { Remove-Item Env:\DESKTOP_REHEARSAL_SETTINGS }
 Invoke-Package 2
 Test-Launch 2 $false $false
 Invoke-Package 3

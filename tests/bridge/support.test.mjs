@@ -9,11 +9,12 @@ test("log cleanup only edits the excerpt the user pasted", () => {
   let redact;
   const excerpt = {value: "C:\\Users\\Example Name\\file /home/user/log\n0x" + "b".repeat(40) +
     "\nme@example.test https://example.test/path 127.0.0.1\nAuthorization: sample\nstartup failed", focus() {}};
-  const elements = {excerpt, detail: {}, review: {}, redact: {addEventListener(_, fn) { redact = fn; }}};
+  const elements = {excerpt, logs: {hidden: true}, detail: {textContent: "original"}, review: {}, redact: {addEventListener(_, fn) { redact = fn; }}};
   runInNewContext(source("frontend/error.js"), {
-    window: {location: {hash: "#original"}},
+    window: {location: {search: "", hash: "#unrelated"}},
     document: {querySelector: () => ({}), getElementById: (id) => elements[id]},
   });
+  assert.equal(elements.detail.textContent, "original");
   redact();
   assert.equal(elements.detail.textContent, "original");
   assert.equal(excerpt.value, "[home]\\file [home]/log\n[address or ID]\n[email] [URL] [IP]\n[private line]\nstartup failed");

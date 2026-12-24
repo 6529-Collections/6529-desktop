@@ -2244,6 +2244,11 @@ mod tests {
     };
     assert_eq!(check_set(&identity, &[]), Ok(()));
     assert_eq!(check_set(&zero, &[]), Ok(()));
+    for use_case in DELEGATION_HIGH_IMPACT.into_iter().chain([5]) {
+      let change = [("useCase", json!(use_case.to_string()))];
+      assert_eq!(check_set(&identity, &change), Ok(()), "identity {use_case}");
+      assert_eq!(check_set(&zero, &change), Ok(()), "wallet {use_case}");
+    }
     assert_eq!(
       check_set(
         &identity,

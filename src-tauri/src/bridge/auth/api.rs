@@ -8,8 +8,8 @@
 //
 // The endpoint comes from the same place the web bundle reads it:
 // `<web dir>/main/config/__PUBLIC_RUNTIME.json` `API_ENDPOINT` (Electron reads
-// the same file from its app directory). `DESKTOP_API_ENDPOINT` overrides it
-// (tests, local development); the default is production.
+// the same file from its app directory). Only a debug build with the development
+// identifier accepts a launch override. The default is production.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -19,7 +19,6 @@ use serde_json::Value;
 use tauri::Url;
 
 pub const DEFAULT_API_ENDPOINT: &str = "https://api.6529.io";
-pub const ENV_API_ENDPOINT: &str = "DESKTOP_API_ENDPOINT";
 pub const PUBLIC_RUNTIME_FILE: &str = "main/config/__PUBLIC_RUNTIME.json";
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest API response read into memory.
@@ -45,7 +44,7 @@ pub enum EndpointSource {
   Default,
 }
 
-/// Picks the API base URL: env override, then the web bundle's public runtime
+/// Picks the API base URL: development override, then the web bundle's public runtime
 /// config, then production. Trailing slashes are removed. Only https, or http
 /// to a loopback host, is accepted. A runtime config that targets the test
 /// backend is refused: that backend needs a staging key, which 6529 Desktop

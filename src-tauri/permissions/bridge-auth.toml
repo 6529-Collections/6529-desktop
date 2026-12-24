@@ -13,7 +13,6 @@ permissions = [
   "allow-native-auth-session-login",
   "allow-native-auth-session-refresh",
   "allow-native-auth-connection-share",
-  "allow-native-auth-legacy-desktop-connection-share",
   "allow-native-auth-redeem-connection-share",
   "allow-native-auth-session-logout",
 ]

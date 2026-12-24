@@ -111,6 +111,8 @@ MAX_FEED_BYTES = 56 * 1024
 # The sequence is never more than a day after `published` (the app's
 # feed.rs SEQUENCE_SLACK; the three products' shared rule).
 SEQUENCE_SLACK = 86400
+# Match the clock tolerance Desktop applies before accepting a release list.
+FUTURE_SLACK = 86400
 # The app installs nothing from a list older than this (src-tauri/src/updates/
 # auto/policy.rs LIST_FRESH_DAYS, the validator's rule); the list is re-signed
 # well before it (release standard review P3: every 21 days).
@@ -424,6 +426,8 @@ def check(feed):
     versions; any other list holds none."""
     assert feed["format"] == 1 and feed["sequence"] >= 1
     published = calendar.timegm(time.strptime(feed["published"], "%Y-%m-%dT%H:%M:%SZ"))
+    if published > int(time.time()) + FUTURE_SLACK:
+        raise AssertionError("the release list is dated more than a day ahead of this computer's clock")
     assert feed["sequence"] <= published + SEQUENCE_SLACK, \
         f"sequence {feed['sequence']} is more than a day after published {feed['published']}"
     for r in feed["releases"]:

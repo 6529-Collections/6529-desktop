@@ -29,6 +29,23 @@ Check platform signatures where the installer uses them.
 Check the build with its actual update channel, either `stable` or `test`.
 A rehearsal uses separate test inputs. Never submit a rehearsal build for release.
 
+### Verify the final macOS disk image
+
+After assembly, copy `release.json` and both final disk images to a folder
+on a Mac. Use the SHA-256 of `release.json` from the original assembly output.
+Keep that value separate from the files you transfer. From the reviewed
+Desktop checkout, run the [Mac verifier](../packaging/macos/verify_release.py).
+
+```sh
+python3 -I packaging/macos/verify_release.py RELEASE_DIR RELEASE_JSON_SHA256
+```
+
+The verifier matches both filenames to the same bytes, checks Gatekeeper
+and the stapled ticket, then mounts the image read-only. It checks the
+app’s identity, signature, Gatekeeper assessment and both architectures.
+Stop on any failure. Record the result and the digests with the release
+checks. Test first launch on Intel and Apple silicon separately.
+
 ## Publication
 
 Only the release owner can authorize publication. The signing process and

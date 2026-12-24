@@ -23,11 +23,10 @@
 #   ENGINE_OUT    engine/build-engine.sh output built on this Mac (c6529,
 #                 client-signer, ENGINE.built at engine/ENGINE.pin; universal
 #                 for --arch universal)                          [<repo>/target/engine]
-#   NODE_DIR      optional: an extracted node folder to take bin/node from (an
-#                 official node-v<ver>-darwin-arm64 folder, or for --arch
-#                 universal one whose bin/node holds arm64 and x86_64). Default:
-#                 download the tarballs from nodejs.org into $DIST_DIR/cache,
-#                 verified against node.pin.
+#   NODE_DIR      optional: bin/node must match the pinned darwin-arm64 runtime
+#                 or, for --arch universal, the lipo build of both pinned slices.
+#                 The build verifies the archives in $DIST_DIR/cache,
+#                 downloading them from nodejs.org if missing.
 #   DIST_DIR      where artifacts go                             [<repo>/target/dist]
 #   CARGO_TARGET_DIR  Cargo target dir                           [<repo>/target]
 #
@@ -148,22 +147,10 @@ log "web bundle layout: $(web_layout "$web")"
 [ $production -eq 0 ] || check_network_pin "$web" "$repo_root"
 [ $production -eq 0 ] || check_release_source "$web" original
 check_engine "$engine" ""
-if [ -n "${NODE_DIR:-}" ]; then
-  node_bin="$NODE_DIR/bin/node"
-  log "node: $node_bin (from NODE_DIR; archive checksum not re-checked)"
-elif [ "$mac_arch" = universal ]; then
-  # The two official builds, each checked against node.pin, joined into one
-  # file; each slice stays byte for byte the official one.
-  node_arm64="$(fetch_node darwin-arm64 "$dist/cache")"
-  node_x64="$(fetch_node darwin-x64 "$dist/cache")"
-  node_bin="$dist/cache/node-v$(pin_value "$pkg_dir/node.pin" version)-darwin-universal/bin/node"
-  mkdir -p "$(dirname "$node_bin")"
-  rm -f "$node_bin" "$node_bin.part"
-  lipo -create -output "$node_bin.part" "$node_arm64" "$node_x64"
-  mv "$node_bin.part" "$node_bin"
-  log "node: $node_bin (lipo of the pinned darwin-arm64 and darwin-x64 builds)"
+if [ "$mac_arch" = universal ]; then
+  node_bin="$(fetch_universal_node "$dist/cache" "${NODE_DIR:-}")"
 else
-  node_bin="$(fetch_node darwin-arm64 "$dist/cache")"
+  node_bin="$(fetch_node darwin-arm64 "$dist/cache" "${NODE_DIR:-}")"
 fi
 check_node "$node_bin"
 for f in "$node_bin" "$engine/c6529" "$engine/client-signer"; do has_cpus "$f"; done

@@ -32,8 +32,9 @@ tar xf node.tar.gz --strip-components=1 -C "$resources/node" "$node/bin/node"
 test "$("$resources/node/bin/node" --version)" = "v$version"
 cp -a src/dev/fake-web "$resources/web"
 cp "$here/site.html" "$resources/web/bridge-selftest.html"
-sed -i 's/^    res.writeHead(200, { "content-type": "text\/html; charset=utf-8" }).end(page);/    return sendFile(res, "bridge-selftest.html");/' "$resources/web/server.js"
+sed -i 's/^    res\.writeHead(200, .*\.end(page);$/    return sendFile(res, "bridge-selftest.html");/' "$resources/web/server.js"
 grep -Fq 'return sendFile(res, "bridge-selftest.html")' "$resources/web/server.js"
+"$resources/node/bin/node" --check "$resources/web/server.js"
 cp src/src-tauri/icons/128x128.png "$app/desktop-6529.png"
 cat > "$app/desktop-6529.desktop" <<'ENTRY'
 [Desktop Entry]

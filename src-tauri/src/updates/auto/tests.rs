@@ -21,6 +21,8 @@ use super::policy::{
 use super::run::{Outcome, Updater};
 use crate::updates::feed::{Feed, Release, ReleaseFile, UnsafeVersion};
 use sha2::Digest;
+#[cfg(windows)]
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -1251,6 +1253,8 @@ struct FakeApply {
   fail: bool,
   location_ok: bool,
   mac_version: Option<&'static str>,
+  #[cfg(windows)]
+  check_sharing: bool,
 }
 
 impl Apply for FakeApply {
@@ -1280,6 +1284,10 @@ impl Apply for FakeApply {
       return Err("paused".into());
     }
     let version = plan.version.as_str();
+    #[cfg(windows)]
+    if self.check_sharing {
+      assert_installer_held(installer);
+    }
     self
       .installs
       .lock()
@@ -1297,6 +1305,10 @@ impl Apply for FakeApply {
     version: &str,
     _files: Option<super::apply::Pair<'_>>,
   ) -> Result<(), String> {
+    #[cfg(windows)]
+    if self.check_sharing {
+      assert_installer_held(installer.unwrap());
+    }
     self
       .backs
       .lock()
@@ -1373,6 +1385,88 @@ fn ok_apply() -> FakeApply {
     location_ok: true,
     ..FakeApply::default()
   }
+}
+
+#[cfg(windows)]
+fn assert_installer_held(path: &Path) {
+  use std::os::windows::fs::OpenOptionsExt;
+
+  const DELETE: u32 = 0x0001_0000;
+  const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+  const SHARING_VIOLATION: i32 = 32;
+  drop(std::fs::File::open(path).unwrap());
+  // Only request handles. No writes, renames or deletions.
+  for result in [
+    OpenOptions::new().write(true).open(path),
+    OpenOptions::new().access_mode(DELETE).open(path),
+    OpenOptions::new()
+      .access_mode(DELETE)
+      .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+      .open(path.parent().unwrap()),
+  ] {
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(SHARING_VIOLATION));
+  }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_holds_both_installers_through_launch_and_releases_them_afterwards() {
+  let dir = temp("installer-handles");
+  let apply = FakeApply {
+    check_sharing: true,
+    ..ok_apply()
+  };
+  let mut u = updater(&dir, "", &GOOD, &apply);
+  let feed = two();
+  let plan = u.plan(&feed, NOW).unwrap();
+  let old = Ready::of(RUNNING, plan.from_file.as_ref().unwrap());
+  let staged = dir.join("local/update/download").join(&plan.file.name);
+  let backup = dir.join("local/update/way-back").join(&old.name);
+  for (path, version) in [(&staged, NEXT), (&backup, RUNNING)] {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, installer_bytes(version)).unwrap();
+  }
+  let mut state = State::default();
+  state.downloaded(&plan, Some(old));
+  u.save(&state).unwrap();
+  assert_eq!(u.install(&feed, NOW, true).unwrap(), NEXT);
+  drop(OpenOptions::new().write(true).open(&staged).unwrap());
+  u.running = NEXT.into();
+  for _ in 0..MAX_LAUNCHES {
+    assert_eq!(u.at_start(Some(&feed), NOW), Ok(false));
+  }
+  assert_eq!(u.at_start(Some(&feed), NOW), Ok(true));
+  assert_eq!(apply.installs.lock().unwrap().len(), 1);
+  assert_eq!(apply.backs.lock().unwrap().len(), 1);
+  drop(OpenOptions::new().write(true).open(&backup).unwrap());
+  std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_skips_launch_when_an_installer_is_still_open_for_writing() {
+  let dir = temp("installer-busy");
+  let apply = ok_apply();
+  let u = updater(&dir, "", &GOOD, &apply);
+  let mut feed = two();
+  feed.min_supported = Some(NEXT.into());
+  let plan = u.plan(&feed, NOW).unwrap();
+  assert_ne!(plan.back, Back::Yes);
+  let staged = dir.join("local/update/download").join(&plan.file.name);
+  std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+  std::fs::write(&staged, installer_bytes(NEXT)).unwrap();
+  let mut state = State::default();
+  state.downloaded(&plan, None);
+  u.save(&state).unwrap();
+  let writer = OpenOptions::new().write(true).open(&staged).unwrap();
+  let error = u.install(&feed, NOW, false).unwrap_err();
+  assert!(error.contains("lock the installer"), "{error}");
+  assert!(apply.installs.lock().unwrap().is_empty());
+  assert_eq!(u.load().phase, Phase::Idle);
+  drop(writer);
+  u.save(&state).unwrap();
+  assert_eq!(u.install(&feed, NOW, false).unwrap(), NEXT);
+  std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(feature = "rehearsal")]
@@ -2578,10 +2672,12 @@ fn release_builds_have_no_rehearsal_hooks() {
     ("DESKTOP_REHEARSAL_URGENT_DELAY", "1-2"),
     ("DESKTOP_REHEARSAL_HOLD", "0-86399"),
     ("DESKTOP_REHEARSAL_FAIL_START", "0.1.0-rc.3"),
+    ("DESKTOP_REHEARSAL_SETTINGS", "0.0.900-rehearsal.1"),
   ] {
     std::env::set_var(k, v);
   }
   assert_eq!(hooks::var("NORMAL_DELAY"), None);
+  assert_eq!(hooks::var("SETTINGS"), None);
   assert_eq!(hooks::normal_delay(), NORMAL_DELAY);
   assert_eq!(hooks::urgent_delay(), URGENT_DELAY);
   assert_eq!(hooks::hold(), super::machine::HOLD);

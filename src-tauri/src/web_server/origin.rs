@@ -58,14 +58,38 @@ pub(super) fn unavailable(port: u16, kind: io::ErrorKind, log: impl Fn(&str)) ->
   }
 }
 
-pub(super) fn is_port_error(port: u16, reason: &str) -> bool {
-  matches!(reason, UNREADABLE | MISSING | INVALID | DISK_FULL | NO_PORT)
-    || reason == busy(port)
-    || reason == reserved(port)
-    || reason
-      .strip_prefix(SAVE_PREFIX)
-      .and_then(|s| s.strip_suffix(SAVE_ADVICE))
-      .is_some_and(|folder| !folder.is_empty())
+// Keep diagnostic text in the host log. Only fixed page names cross into the webview.
+pub(crate) fn error_page(port: Option<u16>, reason: &str) -> &'static str {
+  match reason {
+    UNREADABLE => return "error.html?unreadable",
+    MISSING => return "error.html?missing",
+    INVALID => return "error.html?invalid",
+    DISK_FULL => return "error.html?disk-full",
+    NO_PORT => return "error.html?no-port",
+    _ => {}
+  }
+  if reason
+    .strip_prefix(SAVE_PREFIX)
+    .and_then(|s| s.strip_suffix(SAVE_ADVICE))
+    .is_some_and(|folder| !folder.is_empty())
+  {
+    return "error.html?save";
+  }
+  // Before setup finishes, the saved port is available only in the diagnostic.
+  // Match the entire instruction for that port before selecting the page.
+  let port = port.or_else(|| {
+    let (_, number) = reason.split_once("port ")?;
+    number.split(['.', ')']).next()?.parse().ok()
+  });
+  if let Some(port) = port.filter(|p| FALLBACK_PORTS.contains(p)) {
+    if reason == busy(port) {
+      return "error.html?busy";
+    }
+    if reason == reserved(port) {
+      return "error.html?reserved";
+    }
+  }
+  "error.html"
 }
 
 fn read_port(path: &Path) -> Result<Option<u16>, &'static str> {
@@ -494,11 +518,11 @@ mod tests {
       );
       let message = result.unwrap_err();
       assert_eq!(message, format!("6529 Desktop can't save its settings in {}. Check that you can write to that folder, then open 6529 Desktop again.", data.display()));
-      assert!(is_port_error(PREFERRED_PORT, &message));
-      assert!(!is_port_error(
-        PREFERRED_PORT,
-        &format!("{message} unrelated")
-      ));
+      assert_eq!(error_page(None, &message), "error.html?save");
+      assert_eq!(
+        error_page(Some(PREFERRED_PORT), &format!("{message} unrelated")),
+        "error.html"
+      );
       assert_eq!(fs::read_dir(data).unwrap().count(), 0);
     });
   }
@@ -668,22 +692,27 @@ mod tests {
 
   #[test]
   fn only_exact_origin_messages_hide_the_general_startup_advice() {
-    for reason in [
-      UNREADABLE,
-      MISSING,
-      INVALID,
-      DISK_FULL,
-      NO_PORT,
-      &busy(4321),
-      &reserved(4321),
+    for (reason, page) in [
+      (UNREADABLE, "error.html?unreadable"),
+      (MISSING, "error.html?missing"),
+      (INVALID, "error.html?invalid"),
+      (DISK_FULL, "error.html?disk-full"),
+      (NO_PORT, "error.html?no-port"),
+      (busy(4321).as_str(), "error.html?busy"),
+      (reserved(4321).as_str(), "error.html?reserved"),
     ] {
-      assert!(is_port_error(4321, reason));
-      assert!(!is_port_error(4321, &format!("{reason} additional detail")));
-      assert!(!is_port_error(4321, &format!("web server: {reason}")));
+      for port in [None, Some(4321)] {
+        assert_eq!(error_page(port, reason), page);
+        let longer = format!("{reason} additional detail");
+        let wrapped = format!("web server: {reason}");
+        assert_eq!(error_page(port, &longer), "error.html");
+        assert_eq!(error_page(port, &wrapped), "error.html");
+      }
     }
-    assert!(!is_port_error(4321, &busy(4322)));
-    assert!(!is_port_error(4321, "port 4321"));
-    assert!(!is_port_error(4321, "the web server stopped working"));
+    assert_eq!(error_page(Some(4321), &busy(4322)), "error.html");
+    assert_eq!(error_page(Some(4321), "port 4321"), "error.html");
+    let reason = "the web server stopped working";
+    assert_eq!(error_page(Some(4321), reason), "error.html");
   }
 
   #[test]

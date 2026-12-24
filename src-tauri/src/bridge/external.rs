@@ -14,6 +14,8 @@
 #[cfg(windows)]
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Runtime, Url};
 use tauri_plugin_opener::OpenerExt;
@@ -67,9 +69,27 @@ pub fn validate_external_url(raw: &str) -> Result<Url, String> {
   Ok(url)
 }
 
+// All four bridge calls share three slots. Each slot becomes available
+// five seconds after use. A named browser and its fallback use one slot.
+const MAX_EXTERNAL_OPENS: usize = 3;
+const OPEN_WINDOW: Duration = Duration::from_secs(5);
+type OpenTimes = Mutex<[Option<Instant>; MAX_EXTERNAL_OPENS]>;
+
+fn reserve_external_open(opens: &OpenTimes, clock: impl FnOnce() -> Instant) -> Result<(), String> {
+  let mut times = opens.lock().map_err(|_| "external links unavailable")?;
+  let now = clock();
+  for slot in times.iter_mut() {
+    if slot.is_none_or(|last| now.saturating_duration_since(last) >= OPEN_WINDOW) {
+      *slot = Some(now);
+      return Ok(());
+    }
+  }
+  Err("external-open-limit".into())
+}
+
 /// `window.api.openExternal(url)` (browser = null) and the per-browser
-/// variants (browser = "chrome" | "firefox" | "brave"). Resolves once the
-/// URL is validated; launching happens in the background.
+/// variants (browser = "chrome" | "firefox" | "brave"). The host validates
+/// the request and reserves a slot before starting the browser in the background.
 #[tauri::command]
 pub fn app_open_external(
   app: AppHandle,
@@ -78,6 +98,8 @@ pub fn app_open_external(
 ) -> Result<(), String> {
   let url = validate_external_url(&url)?;
   let browser = browser.as_deref().map(Browser::parse).transpose()?;
+  static OPENS: OpenTimes = Mutex::new([None; MAX_EXTERNAL_OPENS]);
+  reserve_external_open(&OPENS, Instant::now)?;
   std::thread::spawn(move || {
     if let Some(browser) = browser {
       match launch_browser(browser, url.as_str()) {
@@ -492,6 +514,36 @@ pub fn setup(_app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn external_opens_allow_a_short_burst_and_recover_at_the_boundary() {
+    let opens = Mutex::new([None; MAX_EXTERNAL_OPENS]);
+    let start = Instant::now();
+    for _ in 0..MAX_EXTERNAL_OPENS {
+      reserve_external_open(&opens, || start).unwrap();
+    }
+    let next = start + OPEN_WINDOW;
+    assert_eq!(
+      reserve_external_open(&opens, || next - Duration::from_millis(1)).unwrap_err(),
+      "external-open-limit"
+    );
+    reserve_external_open(&opens, || next).unwrap();
+  }
+
+  #[test]
+  fn external_opens_return_each_slot_separately() {
+    let opens = Mutex::new([None; MAX_EXTERNAL_OPENS]);
+    let start = Instant::now();
+    let reserve = |seconds| reserve_external_open(&opens, || start + Duration::from_secs(seconds));
+    reserve(0).unwrap();
+    reserve(1).unwrap();
+    reserve(2).unwrap();
+    assert!(reserve(4).is_err());
+    reserve(5).unwrap();
+    assert!(reserve(5).is_err());
+    reserve(6).unwrap();
+    reserve(7).unwrap();
+  }
 
   #[test]
   fn appimage_variables_are_trusted_only_from_inside_the_image() {

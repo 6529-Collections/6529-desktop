@@ -445,10 +445,21 @@ PY
 ok "a retained release keeps its installers and the original AppImage size and SHA-256"
 
 # The shared freshness and publishing rules (2026-11-17).
-"$py_bin" -I - "$(w "$PYF")" <<'PY' && ok "sequence at most a day after published; the live rc.2 list passes"
+"$py_bin" -I - "$(w "$PYF")" <<'PY'
 import importlib.util, sys
+from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("rf", sys.argv[1]); rf = importlib.util.module_from_spec(spec); spec.loader.exec_module(rf)
 base = {"format": 1, "published": "2026-11-17T03:15:29Z", "download_page": "https://6529.io/desktop", "releases": []}
+with patch.object(rf.time, "time", return_value=1794885329 - 86400):
+    rf.check(dict(base, sequence=1794885329))
+with patch.object(rf.time, "time", return_value=1794885329 - 86401):
+    try:
+        rf.check(dict(base, sequence=1794885329))
+    except AssertionError as exc:
+        if "ahead" not in str(exc):
+            raise
+    else:
+        raise SystemExit("accepted a publication more than a day ahead of the clock")
 rf.check(dict(base, sequence=1794885329))
 rf.check(dict(base, sequence=1794885329 + 86400))
 try:
@@ -458,6 +469,7 @@ except AssertionError:
 else:
     raise SystemExit("accepted a sequence more than a day after published")
 PY
+ok "publication and sequence each stay within their one-day limits"
 lfeed="$work/ledger"
 mkdir -p "$lfeed"
 printf '{"format":1,"sequence":1794885329,"published":"2026-11-17T03:15:29Z","releases":[]}\n' > "$lfeed/releases.json"

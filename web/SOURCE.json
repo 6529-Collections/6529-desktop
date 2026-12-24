@@ -2,6 +2,6 @@
   "core_repository": "6529-Collections/6529-core",
   "core_commit": "e156b50689e974b77535ef69f9e96d13fabd1c4c",
   "website_repository": "6529-Collections/6529seize-frontend",
-  "website_commit": "9c48dbd6a1acaef7c1534a945c68ea90c9ea09c6",
-  "website_commit_source": "Website revision retained from Desktop 0.1.0-rc.9"
+  "website_commit": "6d21812852b74713c0fdb4b11f5514d93e0e1f13",
+  "website_commit_source": "Reviewed frontend revision for Desktop RC11"
 }

@@ -14,6 +14,7 @@
 // | `DESKTOP_REHEARSAL_URGENT_DELAY=<lo>-<hi>` | the same for an urgent release (instead of 0 to 30 min) |
 // | `DESKTOP_REHEARSAL_HOLD=<start>-<end>` | the daily hold, in seconds of the UTC day (instead of 23:15 to 02:00); `start > end` wraps past midnight |
 // | `DESKTOP_REHEARSAL_FAIL_START=<version>` | a start of exactly that release quits before its web server is ready (a release that does not run properly) |
+// | `DESKTOP_REHEARSAL_SETTINGS=0.0.900-rehearsal.1` | the first synthetic app agrees to the update settings prompt |
 //
 // Rehearsal builds also read their list and downloads over plain http from
 // 127.0.0.1 (`LOOPBACK_HTTP`), so the rehearsal list can be served from the
@@ -73,4 +74,25 @@ pub fn hold() -> (u64, u64) {
 /// Whether this start of `running` must fail on purpose.
 pub fn fail_start(running: &str) -> bool {
   var("FAIL_START").is_some_and(|v| super::policy::same(&v, running))
+}
+
+/// The packaged test exercises the bridge, persistence and upgrade. Only the
+/// first synthetic host has a scripted answer to the update settings dialog.
+#[cfg(feature = "rehearsal")]
+pub fn settings_fixture(running: &str) -> bool {
+  running == "0.0.900-rehearsal.1" && var("SETTINGS").as_deref() == Some(running)
+}
+
+#[cfg(all(test, feature = "rehearsal"))]
+#[test]
+fn settings_answer_only_matches_the_first_test_build() {
+  let first = "0.0.900-rehearsal.1";
+  std::env::set_var("DESKTOP_REHEARSAL_SETTINGS", "0.1.0-rc.11");
+  assert!(!settings_fixture("0.1.0-rc.11"));
+  assert!(!settings_fixture(first));
+  std::env::set_var("DESKTOP_REHEARSAL_SETTINGS", first);
+  assert!(settings_fixture(first));
+  assert!(!settings_fixture("0.0.900-rehearsal.2"));
+  std::env::remove_var("DESKTOP_REHEARSAL_SETTINGS");
+  assert!(!settings_fixture(first));
 }

@@ -126,7 +126,7 @@ pub enum Rejection {
   DotSegment,
   InvalidEncoding,
   NestedEncoding,
-  /// A `wallet` link with a fragment or query keys other than one `data`.
+  /// The route does not accept the supplied query or fragment.
   UnexpectedQuery,
 }
 
@@ -170,10 +170,7 @@ pub fn parse(raw: &str, scheme: &str) -> Result<DeepLink, Rejection> {
     Some("notification") => parse_notification_click(&url),
     Some("share-connection") => {
       require_bare_path(&url)?;
-      Ok(DeepLink::Navigate(with_query_and_fragment(
-        SHARE_CONNECTION_PATH,
-        &url,
-      )))
+      parse_navigation(SHARE_CONNECTION_PATH, &url)
     }
     Some("navigate") => {
       // The parser resolves `.`/`..` (also `%2e`) segments, so check the
@@ -181,23 +178,74 @@ pub fn parse(raw: &str, scheme: &str) -> Result<DeepLink, Rejection> {
       check_raw_dot_segments(raw_path(raw, &prefix))?;
       let path = url.path();
       check_navigate_path(path)?;
-      Ok(DeepLink::Navigate(with_query_and_fragment(path, &url)))
+      parse_navigation(path, &url)
     }
     _ => Err(Rejection::UnknownHost),
   }
 }
 
+// Match the bundled site's buildBrowserConnectorDeepLink. The site checks
+// the active request, deadline and wallet before completing sign-in.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectorReply {
+  #[serde(rename = "requestId")]
+  request_id: String,
+  data: ConnectorSignIn,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectorSignIn {
+  kind: String,
+  address: String,
+  server_signature: String,
+  client_signature: String,
+}
+
+impl ConnectorReply {
+  fn is_valid(&self) -> bool {
+    let data = &self.data;
+    let address = data
+      .address
+      .strip_prefix("0x")
+      .or_else(|| data.address.strip_prefix("0X"));
+    let signature = data.client_signature.strip_prefix("0x");
+    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
+    (22..=64).contains(&self.request_id.len())
+      && self
+        .request_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+      && data.kind == "desktop-sign-in"
+      && address.is_some_and(|s| s.len() == 40 && hex(s))
+      && signature.is_some_and(|s| (2..=4096).contains(&s.len()) && hex(s))
+      && (1..=4096).contains(&data.server_signature.len())
+      && data
+        .server_signature
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"+/=_.:-".contains(&b))
+  }
+}
+
 fn parse_connector(url: &Url) -> Result<DeepLink, Rejection> {
   require_bare_path(url)?;
-  let data = url
-    .query_pairs()
-    .find(|(key, _)| key == "data")
-    .map(|(_, value)| value.into_owned())
-    .ok_or(Rejection::MissingData)?;
-  match serde_json::from_str::<serde_json::Value>(&data) {
-    Ok(value @ serde_json::Value::Object(_)) => Ok(DeepLink::WalletConnection(value)),
-    _ => Err(Rejection::InvalidData),
+  if url.fragment().is_some() {
+    return Err(Rejection::UnexpectedQuery);
   }
+  let mut pairs = url.query_pairs();
+  let data = match (pairs.next(), pairs.next()) {
+    (Some((key, value)), None) if key == "data" => value,
+    (None, _) => return Err(Rejection::MissingData),
+    _ => return Err(Rejection::UnexpectedQuery),
+  };
+  let reply: ConnectorReply = serde_json::from_str(&data).map_err(|_| Rejection::InvalidData)?;
+  if !reply.is_valid() {
+    return Err(Rejection::InvalidData);
+  }
+  serde_json::to_value(reply)
+    .map(DeepLink::WalletConnection)
+    .map_err(|_| Rejection::InvalidData)
 }
 
 /// wallet-forwarding: `<scheme>://wallet?data=<json object>`, nothing else.
@@ -309,7 +357,17 @@ fn check_navigate_path(path: &str) -> Result<(), Rejection> {
   Ok(())
 }
 
-fn with_query_and_fragment(path: &str, url: &Url) -> String {
+fn parse_navigation(path: &str, url: &Url) -> Result<DeepLink, Rejection> {
+  // Both link forms can open the sharing page. Refuse legacy links before
+  // queueing them, including links that also carry a share code.
+  if percent_decode_str(path)
+    .decode_utf8_lossy()
+    .trim_end_matches('/')
+    .eq_ignore_ascii_case(SHARE_CONNECTION_PATH)
+    && url.query_pairs().any(|(key, _)| key == "token")
+  {
+    return Err(Rejection::UnexpectedQuery);
+  }
   let mut out = path.to_string();
   if let Some(query) = url.query().filter(|q| !q.is_empty()) {
     out.push('?');
@@ -319,7 +377,7 @@ fn with_query_and_fragment(path: &str, url: &Url) -> String {
     out.push('#');
     out.push_str(fragment);
   }
-  out
+  Ok(DeepLink::Navigate(out))
 }
 
 /// A link can open a wallet connection. Deliver it only on the original launch.
@@ -594,16 +652,18 @@ fn register_scheme<R: Runtime>(app: &AppHandle<R>, scheme: &str) {
       let (app, scheme) = (app.clone(), scheme.to_string());
       let _ = std::thread::Builder::new()
         .name("deep-link-register".into())
-        .spawn(move || match linux_handler::register(&app, &scheme) {
-          Ok(()) => crate::web_server::log_host(
-            &app,
-            &format!("deep links: {scheme}:// points at this build"),
-          ),
-          Err(err) => crate::web_server::log_host(
-            &app,
-            &format!("deep links: could not register {scheme}://: {err}"),
-          ),
-        });
+        .spawn(
+          move || match linux_handler::register(&app, &scheme, false) {
+            Ok(()) => crate::web_server::log_host(
+              &app,
+              &format!("deep links: {scheme}:// points at this build"),
+            ),
+            Err(err) => crate::web_server::log_host(
+              &app,
+              &format!("deep links: could not register {scheme}://: {err}"),
+            ),
+          },
+        );
     }
     #[cfg(windows)]
     {
@@ -669,11 +729,93 @@ pub fn handler_desktop_entry(name: &str, exec: &str, scheme: &str) -> String {
 ///   environment (bridge::external::host_command).
 #[cfg(target_os = "linux")]
 mod linux_handler {
+  use std::io::{self, Read};
+  use std::os::fd::OwnedFd;
+  use std::os::unix::net::UnixStream;
+  use std::os::unix::process::CommandExt;
+  use std::process::Command;
+  use std::sync::Mutex;
+  use std::time::{Duration, Instant};
+
   use tauri::{AppHandle, Manager, Runtime};
 
   use crate::bridge::external::host_command;
 
-  pub fn register<R: Runtime>(app: &AppHandle<R>, scheme: &str) -> Result<(), String> {
+  static REGISTRATION: Mutex<()> = Mutex::new(());
+
+  // Share one budget across the query, renewal and confirmation. A stalled
+  // helper must release the registration lock before the next wallet request.
+  fn run(cmd: &mut Command, deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+      return Err(io::ErrorKind::TimedOut.into());
+    }
+    let mut child = cmd.process_group(0).spawn()?;
+    let err = loop {
+      match child.try_wait() {
+        Ok(Some(status)) if status.success() => return Ok(()),
+        Ok(Some(status)) => return Err(io::Error::other(format!("exited with {status}"))),
+        Ok(None) => {
+          let left = deadline.saturating_duration_since(Instant::now());
+          if left.is_zero() {
+            break io::ErrorKind::TimedOut.into();
+          }
+          std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+        Err(e) => break e,
+      }
+    };
+    // SAFETY: this child leads a private process group and has not been reaped.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(err)
+  }
+
+  fn query(cmd: &mut Command, deadline: Instant) -> io::Result<Vec<u8>> {
+    // Read only the short selection after the command exits. A descendant
+    // holding stdout open cannot keep registration waiting for EOF.
+    let (read, write) = UnixStream::pair()?;
+    read.set_nonblocking(true)?;
+    let result = run(cmd.stdout(OwnedFd::from(write)), deadline);
+    cmd.stdout(std::process::Stdio::null());
+    result?;
+    let mut bytes = Vec::new();
+    read.take(1024).read_to_end(&mut bytes)?;
+    Ok(bytes)
+  }
+
+  fn selected(file: &str, stdout: &[u8]) -> bool {
+    stdout.strip_suffix(b"\n").unwrap_or(stdout) == file.as_bytes()
+  }
+
+  fn ensure_owner(
+    can_register: bool,
+    owns: impl Fn() -> bool,
+    renew: impl FnOnce() -> Result<(), String>,
+  ) -> Result<(), String> {
+    if owns() {
+      return Ok(());
+    }
+    if can_register {
+      renew()?;
+      if owns() {
+        return Ok(());
+      }
+    }
+    Err("could not confirm the wallet return handler".into())
+  }
+
+  pub(super) fn register<R: Runtime>(
+    app: &AppHandle<R>,
+    scheme: &str,
+    for_wallet: bool,
+  ) -> Result<(), String> {
+    // Startup and wallet requests share the same temporary file. A busy
+    // registration cannot confirm ownership for this request.
+    let _guard = REGISTRATION
+      .try_lock()
+      .map_err(|_| "scheme registration unavailable")?;
+    let deadline = Instant::now() + Duration::from_secs(4);
     // The AppImage, only when this program runs from it (an inherited
     // APPIMAGE would point links at another program); else this program.
     let exec = match crate::bridge::external::this_appimage().and_then(|(_, img)| img) {
@@ -689,7 +831,6 @@ mod linux_handler {
       .data_dir()
       .map_err(|e| format!("no data folder: {e}"))?
       .join("applications");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = format!("{}-handler.desktop", app.config().identifier);
     let name = app
       .config()
@@ -698,25 +839,123 @@ mod linux_handler {
       .unwrap_or_else(|| "6529 Desktop".into());
     let entry = super::handler_desktop_entry(&name, &exec, scheme);
     let path = dir.join(&file);
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(entry.as_str()) {
+    let mime = format!("x-scheme-handler/{scheme}");
+    let renew = || install(&dir, &file, &mime, &entry, deadline);
+    if !for_wallet {
+      return renew();
+    }
+    let can_register = std::env::var(super::ENV_REGISTER_SCHEME).as_deref() != Ok("0")
+      && !(cfg!(debug_assertions) && scheme == super::PRODUCTION_SCHEME);
+    let owns = || {
+      query(
+        host_command("xdg-mime").args(["query", "default", mime.as_str()]),
+        deadline,
+      )
+      .is_ok_and(|out| selected(&file, &out))
+        && std::fs::read_to_string(&path).ok().as_deref() == Some(entry.as_str())
+    };
+    ensure_owner(can_register, owns, renew)
+  }
+
+  fn install(
+    dir: &std::path::Path,
+    file: &str,
+    mime: &str,
+    entry: &str,
+    deadline: Instant,
+  ) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(file);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(entry) {
       let tmp = dir.join(format!(".{file}.tmp"));
-      std::fs::write(&tmp, &entry).map_err(|e| format!("{}: {e}", tmp.display()))?;
+      std::fs::write(&tmp, entry).map_err(|e| format!("{}: {e}", tmp.display()))?;
       std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     // The MIME cache is an optimisation: a missing or failing tool is not
     // an error (the handler file and `xdg-mime` are what count).
-    let _ = host_command("update-desktop-database").arg(&dir).status();
-    let mime = format!("x-scheme-handler/{scheme}");
-    let status = host_command("xdg-mime")
-      .args(["default", file.as_str(), mime.as_str()])
-      .status()
-      .map_err(|e| format!("xdg-mime: {e}"))?;
-    if status.success() {
-      Ok(())
-    } else {
-      Err(format!("xdg-mime exited with {status}"))
+    let cache_deadline = deadline.min(Instant::now() + Duration::from_secs(1));
+    let _ = run(
+      host_command("update-desktop-database").arg(dir),
+      cache_deadline,
+    );
+    run(
+      host_command("xdg-mime").args(["default", file, mime]),
+      deadline,
+    )
+    .map_err(|e| format!("xdg-mime: {e}"))
+  }
+
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn registration_expires_and_the_next_request_can_query_again() {
+      let deadline = Instant::now() + Duration::from_millis(150);
+      {
+        let _guard = REGISTRATION.try_lock().unwrap();
+        let stalled = query(host_command("sleep").arg("15"), deadline);
+        assert_eq!(stalled.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let expired = run(&mut host_command("true"), deadline);
+        assert_eq!(expired.unwrap_err().kind(), io::ErrorKind::TimedOut);
+      }
+      let _guard = REGISTRATION.try_lock().unwrap();
+      let ready = query(
+        host_command("printf").arg("desktop-handler.desktop\n"),
+        Instant::now() + Duration::from_secs(3),
+      );
+      assert!(selected("desktop-handler.desktop", &ready.unwrap()));
+    }
+
+    #[test]
+    fn wallet_return_requires_one_exact_desktop_id() {
+      let id = "desktop-handler.desktop";
+      assert!(selected(id, b"desktop-handler.desktop\n"));
+      assert!(selected(id, id.as_bytes()));
+      assert!(!selected(id, b""));
+      assert!(!selected(id, b"other.desktop\n"));
+      assert!(!selected(id, b"desktop-handler.desktop\nother.desktop\n"));
+    }
+
+    #[test]
+    fn wallet_return_rechecks_each_time_and_confirms_the_renewal() {
+      let owner = Cell::new(true);
+      let owns = || owner.get();
+      assert!(ensure_owner(true, owns, || panic!("already registered")).is_ok());
+      owner.set(false);
+      assert!(ensure_owner(true, owns, || Ok(())).is_err());
+      let renew = || {
+        owner.set(true);
+        Ok(())
+      };
+      assert!(ensure_owner(true, owns, renew).is_ok());
+    }
+
+    #[test]
+    fn wallet_return_preserves_registration_opt_out_and_stops_on_error() {
+      assert!(ensure_owner(false, || true, || panic!("disabled")).is_ok());
+      assert!(ensure_owner(false, || false, || panic!("disabled")).is_err());
+      assert!(ensure_owner(true, || false, || Err("unavailable".into())).is_err());
     }
   }
+}
+
+/// Linux desktop tools may stall. Only this caller can open a browser, and
+/// it needs a positive answer for this launch before the timeout.
+#[cfg(target_os = "linux")]
+pub(crate) fn wallet_return_ready<R: Runtime>(app: &AppHandle<R>) -> bool {
+  let (send, receive) = std::sync::mpsc::sync_channel(1);
+  let app = app.clone();
+  let worker = std::thread::Builder::new()
+    .name("wallet-return-handler".into())
+    .spawn(move || {
+      let _ = send.send(linux_handler::register(&app, &scheme(&app), true).is_ok());
+    });
+  worker.is_ok()
+    && receive
+      .recv_timeout(std::time::Duration::from_secs(5))
+      .unwrap_or(false)
 }
 
 /// Windows and Linux: registers this build's scheme again if another program
@@ -766,6 +1005,14 @@ pub fn receive<R: Runtime>(app: &AppHandle<R>, raw: &str, source: Source) {
   }
 }
 
+fn is_navigation_target(target: &str, port: u16) -> bool {
+  let path = target.split(['?', '#']).next().unwrap_or_default();
+  check_navigate_path(path).is_ok()
+    && crate::window::app_origin_url(port)
+      .join(target)
+      .is_ok_and(|url| crate::window::is_app_url(&url, port) && url.path() == path)
+}
+
 fn deliver<R: Runtime>(app: &AppHandle<R>, links: Vec<DeepLink>) {
   let target = EventTarget::webview_window(crate::window::MAIN_LABEL);
   for link in links {
@@ -774,7 +1021,12 @@ fn deliver<R: Runtime>(app: &AppHandle<R>, links: Vec<DeepLink>) {
       DeepLink::WalletConnection(data) => {
         app.emit_to(target.clone(), EVENT_WALLET_CONNECTION, data)
       }
-      DeepLink::Navigate(path) => app.emit_to(target.clone(), EVENT_NAVIGATE, path),
+      DeepLink::Navigate(path) => {
+        if !is_navigation_target(&path, crate::web_server::port(app)) {
+          continue;
+        }
+        app.emit_to(target.clone(), EVENT_NAVIGATE, path)
+      }
       DeepLink::NotificationClick(id) => app.emit_to(
         target.clone(),
         crate::bridge::notifications::NAVIGATE_EVENT,
@@ -921,6 +1173,23 @@ mod tests {
   }
 
   #[test]
+  fn delivery_accepts_only_app_paths() {
+    for port in [6529, 49152] {
+      for link in [
+        "localcore6529://navigate/",
+        "localcore6529://navigate/waves/abc?drop=1#top",
+        "localcore6529://navigate/caf%C3%A9?tab=a%2Fb",
+        "localcore6529://share-connection?code=sample#next",
+      ] {
+        assert!(is_navigation_target(&nav(link).unwrap(), port), "{link}");
+      }
+      for target in ["", "network", "https://6529.io/network", "//example.org/"] {
+        assert!(!is_navigation_target(target, port), "{target}");
+      }
+    }
+  }
+
+  #[test]
   fn navigate_valid_forms() {
     let cases = [
       ("localcore6529://navigate/", "/"),
@@ -966,15 +1235,46 @@ mod tests {
   }
 
   #[test]
-  fn connector_payload() {
-    let payload = json!({"requestId": "r1", "data": {"accounts": ["0xab"], "chainId": 1}});
-    let raw = format!(
+  fn share_connection_refuses_legacy_query_before_navigation() {
+    for raw in [
+      "localcore6529://share-connection?token",
+      "localcore6529://navigate/accept-connection-sharing?token",
+      "localcore6529://navigate/accept-connection-sharing/?connection_share_code=a&token",
+    ] {
+      assert_eq!(rej(raw), Rejection::UnexpectedQuery);
+    }
+    assert_eq!(
+      nav("localcore6529://navigate/collection?token=42").as_deref(),
+      Ok("/collection?token=42")
+    );
+  }
+
+  fn connector_request() -> serde_json::Value {
+    json!({
+      "requestId": "ab-_".repeat(8),
+      "data": {
+        "kind": "desktop-sign-in",
+        "address": format!("0x{}", "aB".repeat(20)),
+        "server_signature": "example+/=_.:-",
+        "client_signature": "0xaB",
+      }
+    })
+  }
+
+  fn connector_link(payload: &serde_json::Value) -> String {
+    format!(
       "localcore6529://connector?data={}",
       percent_encoding::utf8_percent_encode(
         &payload.to_string(),
         percent_encoding::NON_ALPHANUMERIC
       )
-    );
+    )
+  }
+
+  #[test]
+  fn connector_payload() {
+    let payload = connector_request();
+    let raw = connector_link(&payload);
     assert_eq!(
       parse(&raw, S),
       Ok(DeepLink::WalletConnection(payload.clone()))
@@ -986,7 +1286,10 @@ mod tests {
     );
 
     assert_eq!(rej("localcore6529://connector"), Rejection::MissingData);
-    assert_eq!(rej("localcore6529://connector?x=1"), Rejection::MissingData);
+    assert_eq!(
+      rej("localcore6529://connector?x=1"),
+      Rejection::UnexpectedQuery
+    );
     assert_eq!(
       rej("localcore6529://connector?data=nope"),
       Rejection::InvalidData
@@ -1003,11 +1306,39 @@ mod tests {
       rej("localcore6529://connector/x?data=%7B%7D"),
       Rejection::UnexpectedPath
     );
-    // First `data` wins, like URLSearchParams.get.
-    assert_eq!(
-      parse("localcore6529://connector?data=%7B%22a%22%3A1%7D&data=x", S),
-      Ok(DeepLink::WalletConnection(json!({"a": 1})))
-    );
+    for extra in ["&data=x", "&other=1", "#fragment"] {
+      assert_eq!(rej(&format!("{raw}{extra}")), Rejection::UnexpectedQuery);
+    }
+  }
+
+  #[test]
+  fn connector_checks_the_sign_in_reply_before_queueing() {
+    let mut payload = connector_request();
+    for len in [22, 64] {
+      payload["requestId"] = json!("a".repeat(len));
+      assert_eq!(
+        parse(&connector_link(&payload), S),
+        Ok(DeepLink::WalletConnection(payload.clone()))
+      );
+    }
+    for id in ["a".repeat(21), "a".repeat(65), "?".repeat(32)] {
+      payload["requestId"] = json!(id);
+      assert_eq!(rej(&connector_link(&payload)), Rejection::InvalidData);
+    }
+    for (field, value) in [
+      ("kind", "other"),
+      ("address", "0x12"),
+      ("server_signature", ""),
+      ("client_signature", "0x"),
+    ] {
+      let mut payload = connector_request();
+      payload["data"][field] = json!(value);
+      assert_eq!(rej(&connector_link(&payload)), Rejection::InvalidData);
+    }
+    let mut payload = connector_request();
+    payload["extra"] = json!(true);
+    assert_eq!(rej(&connector_link(&payload)), Rejection::InvalidData);
+    assert_eq!(rej(&connector_link(&json!({}))), Rejection::InvalidData);
   }
 
   #[test]

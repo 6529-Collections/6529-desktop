@@ -371,21 +371,6 @@ fn route(
         }),
       )
     }
-    ("POST", "/api/auth/connection-share/legacy-desktop") => {
-      let Some((address, role)) = bearer(&st, headers) else {
-        return err(401, "Unauthorized");
-      };
-      let legacy = "1e".repeat(64);
-      ok(
-        201,
-        json!({
-          "refresh_token": legacy,
-          "address": address,
-          "role": role,
-          "deep_link_path": format!("/accept-connection-sharing?token={legacy}&address={address}"),
-        }),
-      )
-    }
     ("POST", "/api/auth/connection-share/redeem") => {
       let Some((address, role, target, setup)) =
         st.shares.remove(s(&body, "connection_share_code"))

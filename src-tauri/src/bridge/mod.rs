@@ -21,6 +21,7 @@
 // tokens or private keys to the page.
 
 pub mod auth;
+mod confirmation;
 pub mod external;
 pub mod info;
 pub mod nav;

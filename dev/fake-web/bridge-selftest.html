@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-development-profile="__DEVELOPMENT_PROFILE__">
 <head>
 <meta charset="utf-8">
 <title>Bridge self-test</title>
@@ -123,6 +123,10 @@ resolves to <code>{ pass, fail, results }</code>.</p>
   };
 
   async function run() {
+    if (document.documentElement.dataset.developmentProfile !== "1") {
+      fail("Run the bridge self-test with a development profile.");
+      return summaryResult();
+    }
     check("isElectron(): typeof window.api === 'object'", typeof window.api === "object");
     for (const [object, methods] of Object.entries(CONTRACT)) {
       const target = window[object];
@@ -141,7 +145,7 @@ resolves to <code>{ pass, fail, results }</code>.</p>
     }
 
     // store
-    const key = "bridge-selftest-" + Date.now();
+    const key = "bridge-selftest";
     await step("store.set/get round trip", async () => {
       const value = { accounts: ["0x0000000000000000000000000000000000000001"], chainId: 1 };
       expect((await window.store.set(key, value)) === undefined, "set resolved a value");
@@ -163,6 +167,13 @@ resolves to <code>{ pass, fail, results }</code>.</p>
       await window.store.set(key, 1);
       await window.store.set(key, undefined);
       expect((await window.store.get(key)) === undefined, "still present");
+    });
+    await step("store rejects unknown keys", async () => {
+      for (const method of ["get", "set", "remove"]) {
+        let rejected = false;
+        try { await window.store[method]("unrelated", 1); } catch { rejected = true; }
+        expect(rejected, method + " accepted an unknown key");
+      }
     });
     await step("store rejects oversized values and keys", async () => {
       let rejectedValue = false, rejectedKey = false;
@@ -433,6 +444,10 @@ resolves to <code>{ pass, fail, results }</code>.</p>
       return [tx.code, raw.code, chain.code, freeText.code, signedOut.code, junk.code];
     });
 
+    return summaryResult();
+  }
+
+  function summaryResult() {
     const summary = {
       pass: results.filter((r) => r.status === "PASS").length,
       fail: results.filter((r) => r.status === "FAIL").length,

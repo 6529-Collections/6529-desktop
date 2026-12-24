@@ -21,7 +21,6 @@ pub mod msg {
   pub const INVALID_LOGIN_REQUEST: &str = "Invalid native session login request";
   pub const INVALID_REFRESH_REQUEST: &str = "Invalid native session refresh request";
   pub const INVALID_SHARE_REQUEST: &str = "Invalid native connection share request";
-  pub const INVALID_LEGACY_SHARE_REQUEST: &str = "Invalid legacy desktop connection share request";
   pub const INVALID_REDEEM_REQUEST: &str = "Invalid native connection share redeem request";
   pub const INVALID_LOGOUT_REQUEST: &str = "Invalid native session logout request";
   pub const INVALID_REMOVE_REQUEST: &str = "Invalid native refresh token removal request";
@@ -35,8 +34,6 @@ pub mod msg {
   pub const INVALID_SHARE_RESPONSE: &str = "Invalid native connection share response";
   pub const SHARE_CLIENT_TYPE_MISMATCH: &str =
     "Native connection share response client type mismatch";
-  pub const INVALID_LEGACY_SHARE_RESPONSE: &str =
-    "Invalid legacy desktop connection share response";
   pub const INVALID_REDEEM_RESPONSE: &str = "Invalid native connection share redeem response";
   pub const REDEEM_CLIENT_TYPE_MISMATCH: &str =
     "Native connection share redeem client type mismatch";
@@ -153,12 +150,6 @@ pub struct ShareRequest {
   pub access_token: Option<String>,
   pub target_client_type: String,
   pub encrypted_device_setup: Option<String>,
-  pub source: Option<SourceProof>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyShareRequest {
-  pub access_token: Option<String>,
   pub source: Option<SourceProof>,
 }
 
@@ -280,18 +271,6 @@ pub fn parse_share_request(value: &Value) -> Result<ShareRequest, &'static str> 
   })
 }
 
-pub fn parse_legacy_share_request(value: &Value) -> Result<LegacyShareRequest, &'static str> {
-  let r = obj(value).ok_or(msg::INVALID_LEGACY_SHARE_REQUEST)?;
-  if !(optional_nullable_string(r, "access_token") && optional_source_proof(r)) {
-    return Err(msg::INVALID_LEGACY_SHARE_REQUEST);
-  }
-  Ok(LegacyShareRequest {
-    access_token: access_token_of(r),
-    // Electron reports this case with the generic share message.
-    source: source_proof_of(r, msg::INVALID_SHARE_REQUEST)?,
-  })
-}
-
 pub fn parse_redeem_request(value: &Value) -> Result<RedeemRequest, &'static str> {
   let r = obj(value).ok_or(msg::INVALID_REDEEM_REQUEST)?;
   let valid = optional_nullable_string(r, "access_token")
@@ -400,16 +379,6 @@ pub fn is_share_response(value: &Value) -> bool {
     && is_string(r, "address")
     && string_or_null(r, "role")
     && is_client_type(r.get("target_client_type"))
-    && is_string(r, "deep_link_path")
-}
-
-pub fn is_legacy_share_response(value: &Value) -> bool {
-  let Some(r) = obj(value) else {
-    return false;
-  };
-  is_string(r, "refresh_token")
-    && is_string(r, "address")
-    && string_or_null(r, "role")
     && is_string(r, "deep_link_path")
 }
 

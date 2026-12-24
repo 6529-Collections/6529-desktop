@@ -6,8 +6,7 @@
 //
 // Ported from 6529-core electron-src/index.ts (`nativeSessionLogin`,
 // `nativeSessionRefresh`, `nativeCreateConnectionShare`,
-// `nativeCreateLegacyDesktopConnectionShare`, `nativeRedeemConnectionShare`,
-// `nativeSessionLogout`, the refresh-token helpers) and
+// `nativeRedeemConnectionShare`, `nativeSessionLogout`, the refresh-token helpers) and
 // electron-src/desktop-profile-storage.ts.
 
 use std::collections::HashMap;
@@ -82,6 +81,8 @@ pub struct NativeAuth {
   /// removal of the same session run one at a time, so a late refresh cannot
   /// restore a token that a logout removed.
   locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+  /// A second request cannot queue another prompt behind the first.
+  sharing: Mutex<()>,
   /// wallet-forwarding: the active address of the last profile state the
   /// page restored or saved (lower case), kept in memory only.
   active: Mutex<Option<String>>,
@@ -99,6 +100,7 @@ impl NativeAuth {
       secrets,
       cache: Mutex::new(HashMap::new()),
       locks: Mutex::new(HashMap::new()),
+      sharing: Mutex::new(()),
       active: Mutex::new(None),
     }
   }
@@ -292,9 +294,46 @@ impl NativeAuth {
   }
 
   /// `createConnectionShare(request)`.
-  pub fn create_connection_share(&self, request: &Value) -> AuthResult<Value> {
+  pub fn create_connection_share(
+    &self,
+    request: &Value,
+    confirm: impl FnOnce(String) -> bool,
+  ) -> AuthResult<Value> {
     let req = c::parse_share_request(request)?;
+    let _sharing = self
+      .sharing
+      .try_lock()
+      .map_err(|_| "A connection request is already in progress")?;
+    let address = self.active_session_address().ok_or(msg::INVALID_SESSION)?;
+    if req
+      .source
+      .as_ref()
+      .is_some_and(|source| !c::same_address(&address, &source.client_address))
+    {
+      return Err(msg::INVALID_SESSION.into());
+    }
+
+    // Use only the selected profile and fixed labels in the native dialog.
+    // Do not hold the profile or session lock while the user decides.
+    let question = match req.target_client_type.as_str() {
+      c::DESKTOP => "Create a sign-in code for another computer?",
+      c::NATIVE => "Create a sign-in code for a mobile device?",
+      _ => return Err(msg::INVALID_SHARE_REQUEST.into()),
+    };
+    let warning = if req.encrypted_device_setup.is_some() {
+      "Anyone with the code can sign in to this account. \
+       This also shares your encrypted device setup. Only continue for your own device."
+    } else {
+      "Anyone with the code can sign in to this account. Only continue for your own device."
+    };
+    if !confirm(format!("{question}\n\nAccount\n{address}\n\n{warning}")) {
+      return Err("Connection sharing canceled".into());
+    }
     let response = self.with_source_proof(req.source.as_ref(), |source| {
+      // The profile may change during the prompt or while waiting for the session lock.
+      if self.active_session_address().as_ref() != Some(&address) {
+        return Err(msg::INVALID_SESSION.into());
+      }
       Ok(self.api()?.post(
         "auth/connection-share",
         &c::share_body(&req, source),
@@ -308,25 +347,10 @@ impl NativeAuth {
     if c::field(&response, "target_client_type") != req.target_client_type {
       return Err(msg::SHARE_CLIENT_TYPE_MISMATCH.into());
     }
-    Ok(response)
-  }
-
-  /// `createLegacyDesktopConnectionShare(request)`. The response's legacy
-  /// `refresh_token` is returned to the page, as in Electron: it is the
-  /// credential being shared to the other device (also inside
-  /// `deep_link_path`), not this app's native refresh token.
-  pub fn create_legacy_desktop_connection_share(&self, request: &Value) -> AuthResult<Value> {
-    let req = c::parse_legacy_share_request(request)?;
-    let response = self.with_source_proof(req.source.as_ref(), |source| {
-      Ok(self.api()?.post(
-        "auth/connection-share/legacy-desktop",
-        &Value::Object(source),
-        req.access_token.as_deref(),
-        true,
-      )?)
-    })?;
-    if !c::is_legacy_share_response(&response) {
-      return Err(msg::INVALID_LEGACY_SHARE_RESPONSE.into());
+    if !c::same_address(c::field(&response, "address"), &address)
+      || self.active_session_address().as_ref() != Some(&address)
+    {
+      return Err(msg::INVALID_SESSION.into());
     }
     Ok(response)
   }

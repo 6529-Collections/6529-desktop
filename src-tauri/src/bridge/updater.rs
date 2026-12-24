@@ -169,6 +169,9 @@ pub fn updater_set_busy(busy: bool, reason: Option<String>) -> Result<(), String
 #[cfg(feature = "auto-install")]
 pub use auto::*;
 
+#[cfg(feature = "auto-install")]
+mod consent;
+
 /// Start scheduled checks only when the regular bridge starts.
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   #[cfg(feature = "auto-install")]
@@ -306,6 +309,7 @@ mod auto {
     downloading: Mutex<Option<(u64, u64)>>,
     last: Mutex<LastCheck>,
     last_user: Mutex<Option<Instant>>,
+    settings: Mutex<()>,
     work: Arc<Mutex<Work>>,
   }
 
@@ -941,16 +945,34 @@ mod auto {
   /// `window.updater.setSettings({ check, auto })`: "Check for new
   /// releases" and "Install updates automatically" (R42, R43), at once and
   /// logged. Off the main thread.
-  #[tauri::command(async)]
-  pub fn updater_set_settings(
+  #[tauri::command]
+  pub async fn updater_set_settings(
     app: AppHandle,
     check: Option<bool>,
     auto: Option<bool>,
   ) -> Result<Value, String> {
     user_gap(&app)?;
-    with_updater(&app, |u| u.set_switches(check, auto)).ok_or("no data folder")??;
-    let v = state_now(&app);
-    let _ = app.emit("update-state", v.clone());
-    Ok(v)
+    tauri::async_runtime::spawn_blocking(move || {
+      let r = rt(&app).ok_or("not ready")?;
+      super::consent::apply(
+        &r.settings,
+        check,
+        auto,
+        |message| {
+          #[cfg(feature = "rehearsal")]
+          if crate::updates::auto::hooks::settings_fixture(&app.package_info().version.to_string())
+          {
+            return true;
+          }
+          crate::bridge::confirmation::ask(&app, message)
+        },
+        || with_updater(&app, |u| u.set_switches(check, auto)).ok_or("no data folder")?,
+      )?;
+      let v = state_now(&app);
+      let _ = app.emit("update-state", v.clone());
+      Ok(v)
+    })
+    .await
+    .map_err(|_| "Could not change the update settings.")?
   }
 }

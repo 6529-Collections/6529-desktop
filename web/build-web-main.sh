@@ -5,7 +5,7 @@
 # once the website carries the desktop code. See web/README.md.
 #
 # Usage: web/build-web-main.sh [--web-src DIR] [--out DIR]
-#                              [--skip-install] [--skip-build]
+#                              [--skip-install] [--skip-build] [--upload-origins FILE]
 #
 #   WEB_REPO   existing website clone used to create the build worktree
 #              (required unless --web-src points at a prepared checkout)
@@ -29,11 +29,13 @@ WEB_REF_SET="${WEB_REF:+1}"
 WEB_REF="${WEB_REF:-origin/main}"
 SKIP_INSTALL=0
 SKIP_BUILD=0
+upload_options=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --web-src) WEB_SRC="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
+    --upload-origins) upload_options=(--upload-origins "$2"); shift 2 ;;
     --merge) echo "Commit the merged website before building Desktop." >&2; exit 1 ;;
     --skip-install) SKIP_INSTALL=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
@@ -166,6 +168,6 @@ fi
 
 log "assembling $OUT_DIR"
 node "$WEB_DIR/assemble-web-main.cjs" --web "$WEB_SRC" --out "$OUT_DIR" \
-  --ref "$WEB_REF" --commit "$web_commit"
+  --ref "$WEB_REF" --commit "$web_commit" "${upload_options[@]}"
 
 log "done in $(( $(date +%s) - started ))s"

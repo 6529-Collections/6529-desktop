@@ -12,7 +12,7 @@
 //   release); the same sequence changes nothing; a higher one replaces it.
 // - Notices use the same policy as installation, even on manual downloads.
 
-use super::auto::policy::{candidate, Nothing, Platform};
+use super::auto::policy::{candidate, check_publication_time, Nothing, Platform};
 use super::feed::{Feed, Release};
 use super::version::Version;
 use super::{sig, Error, Trust, STALE_AFTER_SECS};
@@ -92,6 +92,7 @@ pub(super) fn assess_with(
   platform: Option<Platform>,
 ) -> Result<Verdict, Error> {
   let running = Version::parse(current).map_err(Error::Invalid)?;
+  check_publication_time(feed, now).map_err(Error::Invalid)?;
   if feed.published_unix().saturating_add(STALE_AFTER_SECS) < now {
     return Err(Error::Stale(feed.published.clone()));
   }
@@ -147,7 +148,13 @@ pub fn decide(
   channel: &str,
   now: u64,
 ) -> Outcome {
-  let new = match Held::verify(fetched.0, fetched.1, trust) {
+  // Reject a future publication before it can raise the saved sequence floor.
+  // A stale list still raises that floor.
+  let incoming = Held::verify(fetched.0, fetched.1, trust).and_then(|h| {
+    check_publication_time(&h.feed, now).map_err(Error::Invalid)?;
+    Ok(h)
+  });
+  let new = match incoming {
     Ok(h) => h,
     Err(e) => {
       return Outcome {
@@ -180,6 +187,24 @@ mod tests {
   const LIST: &[u8] = include_bytes!("testdata/desktop-releases.json");
   /// The list's own `published` time: fresh.
   const NOW: u64 = 1_794_657_600;
+
+  #[cfg(not(feature = "rehearsal"))]
+  #[test]
+  fn publication_time_limits_the_saved_floor_and_current_verdict() {
+    let (trust, json, sig) = crate::updates::tests::installer_fixture(LIST, true);
+    let check = |at| decide(None, (&json, &sig), &trust, "0.2.0", "stable", at);
+    let boundary = NOW - 86_400;
+    let accepted = check(boundary);
+    assert!(matches!(accepted.verdict, Ok(Verdict::Current { .. })));
+    let held = accepted.keep.unwrap();
+    let refused = check(boundary - 1);
+    assert!(matches!(refused.verdict, Err(Error::Invalid(why)) if why.contains("ahead")));
+    assert!(refused.keep.is_none());
+    assert!(matches!(
+      assess(&held.feed, "0.2.0", "stable", boundary - 1),
+      Err(Error::Invalid(why)) if why.contains("ahead")
+    ));
+  }
 
   fn with_linux(feed: &mut Feed, version: &str) {
     let r = feed

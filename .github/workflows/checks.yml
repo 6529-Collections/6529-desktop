@@ -53,9 +53,15 @@ jobs:
         working-directory: .
         run: |
           bash packaging/test-web-layout.sh
+          bash packaging/test-engine-stamp.sh
+          bash packaging/test-node-pin.sh
+          node --test packaging/windows/installer-hooks.test.mjs
+          pwsh -NoProfile -NonInteractive -File packaging/windows/test-release-publisher.ps1
+          bash packaging/test-release-privacy.sh
           bash packaging/test-release-assembly.sh
           bash packaging/test-releases-feed.sh
           . packaging/lib.sh
+          "$(find_python)" -I packaging/macos/test_verify_release.py
           "$(find_python)" -I packaging/macos/macho.py self-test
           "$(find_python)" -I packaging/check-selftest.py test
       - name: fmt

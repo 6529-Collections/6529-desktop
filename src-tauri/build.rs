@@ -19,7 +19,6 @@ const APP_COMMANDS: &[&str] = &[
   "native_auth_session_login",
   "native_auth_session_refresh",
   "native_auth_connection_share",
-  "native_auth_legacy_desktop_connection_share",
   "native_auth_redeem_connection_share",
   "native_auth_session_logout",
   // bridge-misc

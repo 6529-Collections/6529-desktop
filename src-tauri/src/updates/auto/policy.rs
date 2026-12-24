@@ -316,10 +316,13 @@ pub(super) fn check_freshness(feed: &Feed, now: u64) -> Result<(), Nothing> {
   if now.saturating_sub(feed.published_unix()) > LIST_FRESH_DAYS * 86_400 {
     return Err(Nothing::StaleList);
   }
+  check_publication_time(feed, now).map_err(Nothing::NotAllowed)
+}
+
+/// Apply the same clock tolerance to incoming lists and cached installers.
+pub(crate) fn check_publication_time(feed: &Feed, now: u64) -> Result<(), String> {
   if feed.published_unix() > now.saturating_add(FUTURE_SLACK) {
-    return Err(Nothing::NotAllowed(
-      "the release list is dated more than a day ahead of this computer's clock".into(),
-    ));
+    return Err("the release list is dated more than a day ahead of this computer's clock".into());
   }
   Ok(())
 }

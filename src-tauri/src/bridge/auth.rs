@@ -3,8 +3,8 @@
 // window.nativeAuth (bridge-js/10-native-auth.js): Desktop sign-in with
 // client_type=desktop (session v2). The host calls the 6529 API itself, keeps
 // refresh tokens in the OS credential store and never returns them to the
-// page. Same methods, arguments, results and errors as the Electron app's
-// preload bridge (6529-core electron-src/preload.ts `nativeAuth`).
+// page. The JavaScript bridge keeps the legacy sharing method for older
+// bundles, but no native command handles it.
 //
 // Layout:
 // - auth/contract.rs  request validation, API bodies, response checks, shaping
@@ -45,17 +45,10 @@ struct NativeAuthState(Arc<NativeAuth>);
 
 /// Start-up work for this module. Called once from `bridge::setup`.
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-  let web_dir = match std::env::var_os(crate::web_server::ENV_WEB_DIR) {
-    Some(dir) => Some(std::path::PathBuf::from(dir)),
-    None => app
-      .path()
-      .resource_dir()
-      .ok()
-      .map(|r| r.join(crate::web_server::RESOURCE_WEB_DIR)),
-  };
+  let launch = app.state::<crate::web_server::Launch>();
+  let web_dir = launch.web_dir(app.path().resource_dir().ok().as_deref());
   let runtime_config = web_dir.as_deref().and_then(api::read_runtime_config);
-  let env_override = std::env::var(api::ENV_API_ENDPOINT).ok();
-  let endpoint = api::resolve_endpoint(env_override.as_deref(), runtime_config.as_deref());
+  let endpoint = api::resolve_endpoint(launch.api_endpoint.as_deref(), runtime_config.as_deref());
   match &endpoint {
     Ok((base, source)) => crate::web_server::log_host(
       app,
@@ -201,6 +194,7 @@ pub async fn native_auth_restart_profile_restore<R: Runtime>(
 ) -> Result<(), String> {
   ensure_main_page(&app, &webview, PROFILES_DENIED)?;
   reject(run(&app, "restartProfileRestore", |a| a.check_restart_allowed()).await)?;
+  ensure_main_page(&app, &webview, PROFILES_DENIED)?;
   crate::web_server::log_host(
     &app,
     "native auth: restarting after a failed profile restore",
@@ -306,28 +300,17 @@ pub async fn native_auth_connection_share<R: Runtime>(
 ) -> Result<Value, String> {
   ensure_main_page(&app, &webview, DENIED)?;
   let request = arg(request);
-  reject(
-    run(&app, "createConnectionShare", move |a| {
-      a.create_connection_share(&request)
+  let caller = app.clone();
+  let result = run(&app, "createConnectionShare", move |a| {
+    a.create_connection_share(&request, |message| {
+      crate::window::main_window_at_app(&caller)
+        && crate::bridge::confirmation::ask(&caller, message)
+        && crate::window::main_window_at_app(&caller)
     })
-    .await,
-  )
-}
-
-#[tauri::command]
-pub async fn native_auth_legacy_desktop_connection_share<R: Runtime>(
-  app: AppHandle<R>,
-  webview: Webview<R>,
-  request: Option<Value>,
-) -> Result<Value, String> {
+  })
+  .await;
   ensure_main_page(&app, &webview, DENIED)?;
-  let request = arg(request);
-  reject(
-    run(&app, "createLegacyDesktopConnectionShare", move |a| {
-      a.create_legacy_desktop_connection_share(&request)
-    })
-    .await,
-  )
+  reject(result)
 }
 
 #[tauri::command]

@@ -1,7 +1,23 @@
-// The host puts the error text in the URL fragment.
-// Keep the generic advice hidden when the host supplies a port instruction.
-if (window.location.search !== "?port") {
-  document.querySelector("main h1").hidden = false;
+// Keep the recovery instructions in the bundled page. The host selects one by code.
+const recovery = new Map([
+  ["?unreadable", "6529 Desktop can't read its settings. Nothing has been deleted. Restart your computer, then open 6529 Desktop again."],
+  ["?missing", "A 6529 Desktop setting is missing, so it stopped to protect your chats. Don't uninstall 6529 Desktop or delete its files. Contact the 6529 team for help."],
+  ["?invalid", "A 6529 Desktop setting is damaged, so it stopped to protect your chats. Don't uninstall 6529 Desktop or delete its files. Contact the 6529 team for help."],
+  ["?disk-full", "6529 Desktop can't save its settings. Check that your disk isn't full, then open 6529 Desktop again."],
+  ["?save", "6529 Desktop can't save its settings. Check that you can write to the app data folder, then open 6529 Desktop again."],
+  ["?no-port", "No connection is free for 6529 Desktop to start on. Restart your computer, then open 6529 Desktop again."],
+  ["?busy", "Another program is using the connection 6529 Desktop needs. Nothing has been deleted. Check web-server.log for the port number. Close that program or restart your computer, then open 6529 Desktop again."],
+  ["?reserved", "Your computer won't let 6529 Desktop use its saved port. Restart your computer, then open 6529 Desktop again."],
+]);
+const message = recovery.get(window.location.search);
+if (!message || window.location.search === "?busy") {
+  document.getElementById("logs").hidden = false;
+}
+if (message) {
+  const detail = document.getElementById("detail");
+  detail.textContent = message;
+  detail.hidden = false;
+} else {
   document.querySelector("main p").hidden = false;
   document.querySelector("details").hidden = false;
   const excerpt = document.getElementById("excerpt");
@@ -16,10 +32,4 @@ if (window.location.search !== "?port") {
     document.getElementById("review").textContent = "Check the remaining text before sharing it.";
     excerpt.focus();
   });
-}
-const detail = document.getElementById("detail");
-try {
-  detail.textContent = decodeURIComponent(window.location.hash.slice(1));
-} catch {
-  detail.textContent = window.location.hash.slice(1);
 }

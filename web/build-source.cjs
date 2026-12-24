@@ -88,6 +88,22 @@ function promote(staging, output) {
   if (fs.existsSync(previous)) fs.rmSync(previous, {recursive: true});
 }
 
+// Different Desktop releases can pin the same website commit. An old web
+// bundle must not silently restore an earlier server or policy.
+function checkDesktopPolicy(root) {
+  const bundled = (file) => read(root, file).replace(/\r\n/g, "\n");
+  for (const file of ["server.js", "desktop-csp.cjs"]) {
+    if (bundled(file) !== read(__dirname, file).replace(/\r\n/g, "\n")) {
+      throw new Error("Reassemble the website with the current Desktop " + file);
+    }
+  }
+  const profile = JSON.parse(bundled("desktop-csp.json"));
+  if (!Array.isArray(profile.startup) || profile.startup.length !== 7 || !profile.routes?.["/about"]?.length ||
+      !Array.isArray(profile.connect) || !profile.site) {
+    throw new Error("Missing Desktop script policy");
+  }
+}
+
 function checkBundle(root, original = false) {
   const build = JSON.parse(read(root, "BUILD.json"));
   const pin = require("./SOURCE.json");
@@ -108,9 +124,10 @@ function checkBundle(root, original = false) {
       throw new Error("Rebuild with the Desktop wallet fixture " + file);
     }
   }
+  checkDesktopPolicy(root);
 }
 
-module.exports = { checkBundle, revision, checkFixtures, verify, record, treeHash, promote };
+module.exports = { checkBundle, checkDesktopPolicy, revision, checkFixtures, verify, record, treeHash, promote };
 if (require.main === module) {
   const [, , action, root, commit] = process.argv;
   if (action === "check" || action === "original") checkBundle(root, action === "original");

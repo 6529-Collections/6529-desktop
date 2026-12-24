@@ -166,21 +166,45 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
   Ok(())
 }
 
-fn with_store<T>(app: &AppHandle, f: impl FnOnce(&mut KvStore) -> T) -> Result<T, String> {
+enum StoreAction {
+  Get,
+  Set,
+  Remove,
+}
+
+// Keep older entries on disk without exposing them to the page. The seed
+// connector stub only needs to forget its former connection on disconnect.
+fn validate_bridge_key(key: &str, action: StoreAction) -> Result<(), String> {
+  validate_key(key)?;
+  match (key, action) {
+    ("desktop-browser-wallet-profiles", _) => Ok(()),
+    ("seize-app-connection-seed-wallet", StoreAction::Remove) => Ok(()),
+    #[cfg(any(debug_assertions, feature = "selftest"))]
+    ("bridge-selftest", _) | ("frame-probe", StoreAction::Get) => Ok(()),
+    _ => Err("store key not allowed".into()),
+  }
+}
+
+fn with_store<T>(
+  app: &AppHandle,
+  key: String,
+  action: StoreAction,
+  f: impl FnOnce(&mut KvStore, String) -> T,
+) -> Result<T, String> {
+  validate_bridge_key(&key, action)?;
   let state = app.state::<StoreState>();
   let mut guard = state
     .0
     .lock()
     .map_err(|_| "store is unavailable".to_string())?;
-  Ok(f(&mut guard))
+  Ok(f(&mut guard, key))
 }
 
 /// `window.store.get(key)`. Returns `{ found, value }` so a stored `null` and
 /// a missing key stay distinct (the JS side maps "not found" to `undefined`).
 #[tauri::command]
 pub async fn store_get(app: AppHandle, key: String) -> Result<Value, String> {
-  validate_key(&key)?;
-  with_store(&app, |s| match s.get(&key) {
+  with_store(&app, key, StoreAction::Get, |s, key| match s.get(&key) {
     Some(v) => serde_json::json!({ "found": true, "value": v }),
     None => serde_json::json!({ "found": false }),
   })
@@ -190,19 +214,51 @@ pub async fn store_get(app: AppHandle, key: String) -> Result<Value, String> {
 /// turns `set(key, undefined)` into a remove.
 #[tauri::command]
 pub async fn store_set(app: AppHandle, key: String, value: Value) -> Result<(), String> {
-  with_store(&app, |s| s.set(key, value))?
+  with_store(&app, key, StoreAction::Set, |s, key| s.set(key, value))?
 }
 
 /// `window.store.remove(key)`.
 #[tauri::command]
 pub async fn store_remove(app: AppHandle, key: String) -> Result<(), String> {
-  with_store(&app, |s| s.remove(&key))?
+  with_store(&app, key, StoreAction::Remove, |s, key| s.remove(&key))?
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
   use serde_json::json;
+
+  #[test]
+  fn bridge_store_allows_only_the_connector_operations() {
+    use StoreAction::*;
+    let profiles = "desktop-browser-wallet-profiles";
+    let legacy = "seize-app-connection-seed-wallet";
+    for action in [Get, Set, Remove] {
+      assert!(validate_bridge_key(profiles, action).is_ok());
+    }
+    assert!(validate_bridge_key(legacy, Remove).is_ok());
+    assert!(validate_bridge_key(legacy, Get).is_err());
+    assert!(validate_bridge_key(legacy, Set).is_err());
+    let other = "desktop-browser-wallet-profiles-old";
+    for key in ["unrelated", other, "frame-probe-2"] {
+      for action in [Get, Set, Remove] {
+        assert!(validate_bridge_key(key, action).is_err());
+      }
+    }
+  }
+
+  #[test]
+  fn sample_keys_are_limited_to_test_builds() {
+    use StoreAction::*;
+    let enabled = cfg!(any(debug_assertions, feature = "selftest"));
+    for action in [Get, Set, Remove] {
+      let allowed = validate_bridge_key("bridge-selftest", action).is_ok();
+      assert_eq!(allowed, enabled);
+    }
+    assert_eq!(validate_bridge_key("frame-probe", Get).is_ok(), enabled);
+    assert!(validate_bridge_key("frame-probe", Set).is_err());
+    assert!(validate_bridge_key("frame-probe", Remove).is_err());
+  }
 
   fn temp_dir(name: &str) -> PathBuf {
     let dir =

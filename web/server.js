@@ -54,9 +54,8 @@
 //     falls back to postMessage after a blocked fetch, and every bridge call
 //     logs two CSP violations. Both origins are added to connect-src; nothing
 //     else in the policy changes. DESKTOP_KEEP_CSP=1 turns this off.
-//     The website bundle carries them in its own policy (built with
-//     DESKTOP_APP_BUILD=true; assemble-web-main.cjs refuses a build without
-//     them), so its CSP is served exactly as built.
+//     The standalone website bundle uses a Desktop policy for scripts and
+//     connections. It retains both IPC origins regardless of DESKTOP_KEEP_CSP.
 
 "use strict";
 
@@ -182,6 +181,14 @@ function localizeLocation(location, origins) {
   if (!origins.has(url.origin)) {
     return null;
   }
+  // The parsed path must start with exactly one separator to stay local.
+  if (
+    !url.pathname.startsWith("/") ||
+    url.pathname[1] === "/" ||
+    url.pathname[1] === "\\"
+  ) {
+    return null;
+  }
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
@@ -246,30 +253,40 @@ function fixCspValue(value) {
   return Array.isArray(value) ? value.map(withTauriIpc) : withTauriIpc(value);
 }
 
-// Applies withTauriIpc to the CSP header just before the head is sent, like
-// localizeRedirects: whether Next set it with setHeader or passed it to
-// writeHead.
+// Next can set the header through setHeader or writeHead.
 function addTauriIpcToCsp(res) {
+  rewriteCsp(res, fixCspValue);
+}
+
+function rewriteCsp(res, transform) {
   const writeHead = res.writeHead;
   res.writeHead = function patchedWriteHead(statusCode, ...rest) {
     const headers = rest[rest.length - 1];
+    let explicit = false;
     if (headers && typeof headers === "object" && !Array.isArray(headers)) {
       for (const key of Object.keys(headers)) {
         if (key.toLowerCase() === CSP_HEADER) {
-          rest[rest.length - 1] = { ...headers, [key]: fixCspValue(headers[key]) };
+          explicit = true;
+          rest[rest.length - 1] = { ...rest[rest.length - 1], [key]: transform(headers[key], statusCode) };
         }
       }
     } else if (Array.isArray(headers)) {
       // Raw [name, value, name, value, ...] form.
+      const rewritten = [];
       for (let i = 0; i + 1 < headers.length; i += 2) {
         if (String(headers[i]).toLowerCase() === CSP_HEADER) {
-          headers[i + 1] = fixCspValue(headers[i + 1]);
+          explicit = true;
+          const values = transform(headers[i + 1], statusCode);
+          for (const value of [values].flat()) rewritten.push(headers[i], value);
+        } else {
+          rewritten.push(headers[i], headers[i + 1]);
         }
       }
+      if (explicit) rest[rest.length - 1] = rewritten;
     }
-    const current = res.getHeader(CSP_HEADER);
-    if (current !== undefined) {
-      res.setHeader(CSP_HEADER, fixCspValue(current));
+    if (!explicit) {
+      const value = transform(res.getHeader(CSP_HEADER), statusCode);
+      if (value !== undefined) res.setHeader(CSP_HEADER, value);
     }
     return writeHead.call(this, statusCode, ...rest);
   };
@@ -332,30 +349,72 @@ function serveFavicon(req, res, favicon) {
 
 // ─── Shared request front ───────────────────────────────────────────────────
 
+function hasAppHost(req) {
+  // Node can combine or drop duplicate headers in req.headers. Require one
+  // Host and use the port the socket actually bound, including for PORT=0.
+  const hosts = req.headersDistinct.host;
+  const port = req.socket.localPort;
+  if (hosts?.length !== 1 || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return false;
+  }
+  const host = hosts[0].toLowerCase();
+  // Browsers omit the default HTTP port in the Host header.
+  return ["localhost", "127.0.0.1", "[::1]"].some(
+    (name) => host === `${name}:${port}` || (port === 80 && host === name),
+  );
+}
+
 // Wraps Next's request listener with the additions above. Same for both
 // layouts.
-function frontListener(listener, { origins, favicon, keepCsp }) {
+function frontListener(listener, { origins, favicon, keepCsp, desktopPolicy, docsAliases }) {
   return function desktopFront(req, res) {
+    if (!hasAppHost(req)) {
+      res.writeHead(400, { "Content-Length": "0", Connection: "close" });
+      res.end();
+      return undefined;
+    }
     if (serveFavicon(req, res, favicon)) {
       return undefined;
     }
+    // The static API site renders its navigation for extensionless page
+    // URLs. Visiting the raw HTML path makes React redraw that navigation.
+    if (docsAliases && (req.method === "GET" || req.method === "HEAD")) {
+      const file = req.url.split("?", 1)[0];
+      if (Object.hasOwn(docsAliases, file)) {
+        const location = docsAliases[file] + req.url.slice(file.length);
+        res.writeHead(307, { Location: location, "Content-Length": "0" });
+        res.end();
+        return undefined;
+      }
+    }
     localizeRedirects(res, origins);
-    if (!keepCsp) {
+    if (desktopPolicy) {
+      rewriteCsp(res, desktopPolicy(req));
+    } else if (!keepCsp) {
       addTauriIpcToCsp(res);
     }
     return listener(req, res);
   };
 }
 
-// Whether this server adds Tauri's IPC origins to the CSP: only for the fork
-// bundle (unless DESKTOP_KEEP_CSP=1). The website bundle's own policy already
-// allows them (website config/securityHeaders.ts, DESKTOP_APP_BUILD=true).
+// Only the fork needs the IPC-only rewrite. The standalone policy includes
+// both IPC origins and always applies to the website bundle.
 function rewritesCsp(layout, env = process.env) {
   return layout === "fork" && env.DESKTOP_KEEP_CSP !== "1";
 }
 
 function frontOptions(layout) {
+  let desktopPolicy;
+  let docsAliases;
+  if (layout === "standalone") {
+    const { forRequest } = require("./desktop-csp.cjs");
+    const profile = JSON.parse(fs.readFileSync(path.join(webDir, "desktop-csp.json"), "utf8"));
+    desktopPolicy = (req) => forRequest(req, profile);
+    docsAliases = profile.docsAliases;
+  }
   return {
+    desktopPolicy,
+    docsAliases,
     origins: siteOrigins(webDir),
     favicon: loadFavicon(publicDirOf(webDir, layout)),
     keepCsp: !rewritesCsp(layout),

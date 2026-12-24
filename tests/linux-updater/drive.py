@@ -222,7 +222,7 @@ class Case:
             self.event(n, "deferred", True)
         else:
             marker = self.event(n, "ready")
-            assert marker == self.marker == json.loads(self.store.read_text())["updater-test"]
+            assert marker == self.marker == json.loads(self.store.read_text())["bridge-selftest"]
             self.saved_store = self.saved_store or digest(self.store)
         row = (self.home / "starts").read_text(errors="surrogateescape").splitlines()[-1]
         pid, outer, inner, argc = row.split("\t")
@@ -612,9 +612,11 @@ class Case:
               f"stage {staged:.3f}s, quit and install {closed:.3f}s")
 
     def settings(self):
+        self.env["DESKTOP_REHEARSAL_SETTINGS"] = version(1)
         self.launch(1)
         self.commands.put("disable")
         self.event(1, "ok", "disable")
+        del self.env["DESKTOP_REHEARSAL_SETTINGS"]
         self.commands.put("check")
         self.event(1, "available", version(2))
         self.event(1, "state", "U4")
