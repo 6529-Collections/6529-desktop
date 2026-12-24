@@ -26,6 +26,19 @@ checks its startup scripts separately. Links to the exported HTML files open
 the corresponding documentation pages. For pages it renders on demand, the
 server gives Next.js a fresh nonce for each response.
 
+## Upload media
+
+The website asks the API for a signed URL before it uploads a file or one
+part of a file. The signature covers the upload method and object. The
+browser also checks the destination against the app’s connection policy.
+
+To build a website bundle with uploads, pass `--upload-origins FILE` to
+`web/build-web-main.sh`. Supply a JSON object with four regional S3 origins
+under `media`, `ingest`, `attachments` and `artwork`. Each value is an HTTPS
+origin without a path, query or trailing slash. The assembler adds the
+allowed paths for that service. It stores them in the website bundle.
+Use only public origins. Without this file, the build omits these destinations.
+
 ## Prepare logs for support
 
 Desktop limits each server or host log to 8 MiB. If the startup page reports

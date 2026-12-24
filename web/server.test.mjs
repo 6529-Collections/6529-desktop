@@ -245,6 +245,27 @@ test("front requires one loopback Host on the listening port before serving any 
   }
 });
 
+test("front accepts implicit HTTP port 80 only on that port", () => {
+  const front = server.frontListener((_req, res) => { res.code = 200; }, {
+    origins: new Set(), favicon: null, keepCsp: true,
+  });
+  function serve(hosts, port) {
+    const req = frontRequest("/", hosts);
+    req.socket.localPort = port;
+    const res = { writeHead(code) { this.code = code; }, end() {} };
+    front(req, res);
+    return res.code;
+  }
+  for (const name of ["localhost", "127.0.0.1", "[::1]"]) {
+    assert.equal(serve([name], 80), 200);
+    assert.equal(serve([name + ":80"], 80), 200);
+    assert.equal(serve([name + ":8080"], 80), 400);
+    assert.equal(serve([name], 8080), 400);
+    assert.equal(serve([name, name], 80), 400);
+  }
+  assert.equal(serve(["example.org"], 80), 400);
+});
+
 test("front: only exported API pages redirect to the rendered path", () => {
   const docsAliases = {
     "/tools/api/index.html": "/tools/api",
@@ -324,7 +345,7 @@ const samplePolicy = {
   connect: ["'self'", ...server.TAURI_IPC_SOURCES],
 };
 
-function assembledPolicy(t) {
+function assembledPolicy(t, uploadOrigins) {
   const root = mkdtempSync(path.join(tmpdir(), "desktop-policy-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ["about", "index", "_not-found"]) writeFileSync(path.join(root, name + ".html"), name);
@@ -353,7 +374,7 @@ function assembledPolicy(t) {
     ] },
   ] });
   const runtime = { API_ENDPOINT: "https://api.example/path", WS_ENDPOINT: "wss://socket.example" };
-  const profile = desktopCsp.buildProfile(root, parse, runtime, sitePolicy);
+  const profile = desktopCsp.buildProfile(root, parse, runtime, sitePolicy, undefined, uploadOrigins);
   assert.throws(() => desktopCsp.buildProfile(root, parse, { WS_ENDPOINT: "ws://socket.example" }, sitePolicy), /origin/);
   const original = runtimeScript.childNodes[0].value;
   runtimeScript.childNodes[0].value = "article()";
@@ -432,6 +453,30 @@ test("standalone CSP uses seven startup hashes and each page's own static data",
   for (const broad of ["https:", "wss:", "*"]) assert.ok(!connectSrc(policy).includes(broad));
   const missing = desktopCsp.forRequest({ url: "/missing", headers: {} }, profile)(sitePolicy, 404);
   assert.ok(missing.includes(profile.routes["/_not-found"][1]));
+});
+
+test("standalone CSP limits browser uploads to the configured storage paths", (t) => {
+  const origins = Object.fromEntries(["media", "ingest", "attachments", "artwork"].map((name) =>
+    [name, "https://example-" + name + ".s3.eu-west-1.amazonaws.com"]));
+  const profile = assembledPolicy(t, origins);
+  const request = { url: "/waves", headers: {} };
+  const allowed = connectSrc(desktopCsp.forRequest(request, profile)(sitePolicy, 200));
+  assert.deepEqual(allowed.filter((s) => s.includes("amazonaws.com")), [
+    origins.media + "/drops/",
+    origins.media + "/waves/",
+    origins.media + "/distribution/production/",
+    origins.ingest + "/prod/drop-media-ingest/drops/",
+    origins.ingest + "/prod/wave-media-ingest/waves/",
+    origins.attachments + "/production/attachments/incoming/",
+    origins.artwork + "/originals/",
+  ]);
+  assert.ok(!allowed.includes("https:"));
+  assert.ok(!assembledPolicy(t).connect.some((s) => s.includes("amazonaws.com")));
+  for (const media of ["https://*.s3.eu-west-1.amazonaws.com", "https://example.org",
+    origins.media + "/waves/", origins.media + "?partNumber=1", null]) {
+    assert.throws(() => assembledPolicy(t, { ...origins, media }), /upload origin/);
+  }
+  assert.throws(() => assembledPolicy(t, { media: origins.media }), /upload origins/);
 });
 
 test("standalone CSP pairs a fresh nonce with Next and keeps stricter route directives", () => {

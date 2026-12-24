@@ -358,10 +358,9 @@ function hasAppHost(req) {
     return false;
   }
   const host = hosts[0].toLowerCase();
-  return (
-    host === `localhost:${port}` ||
-    host === `127.0.0.1:${port}` ||
-    host === `[::1]:${port}`
+  // Browsers omit the default HTTP port in the Host header.
+  return ["localhost", "127.0.0.1", "[::1]"].some(
+    (name) => host === `${name}:${port}` || (port === 80 && host === name),
   );
 }
 

@@ -252,8 +252,9 @@ pub fn run() {
       // The web server first: Node's start-up (the longest step before the
       // page can load) then overlaps the window and WebView2 creation. The
       // server thread waits for the window before pointing it at the page.
-      web_server::start_in_background(handle.clone());
-      window::build_main_window(&handle, port)?;
+      let ready = web_server::start_in_background(handle.clone());
+      let window = window::build_main_window(&handle, port)?;
+      let _ = ready.send(window);
       web_server::log_startup(&handle, "main window shown");
 
       engine::setup(&handle)?;

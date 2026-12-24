@@ -634,12 +634,14 @@ if (!siteCsp) fail("routes-manifest.json has no site-wide (/:path*) Content-Secu
 // exact web build. Only the assembly step needs the website's HTML parser.
 const requireFromSite = require("node:module").createRequire(path.join(webSrc, "package.json"));
 const { buildProfile } = require("./desktop-csp.cjs");
+const originsFile = argValue("--upload-origins", { optional: true });
 const desktopCsp = buildProfile(
   path.join(outDir, ".next", "server", "app"),
   requireFromSite("parse5").parse,
   runtime,
   siteCsp,
   path.join(outDir, "public", "tools", "api"),
+  originsFile === null ? undefined : JSON.parse(fs.readFileSync(originsFile, "utf8")),
 );
 fs.writeFileSync(path.join(outDir, "desktop-csp.json"), JSON.stringify(desktopCsp) + "\n");
 fs.copyFileSync(path.join(webDir, "desktop-csp.cjs"), path.join(outDir, "desktop-csp.cjs"));

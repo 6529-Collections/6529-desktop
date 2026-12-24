@@ -27,7 +27,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
@@ -150,21 +150,25 @@ pub fn init(app: &AppHandle) -> Result<u16, String> {
   Ok(port)
 }
 
-/// How long the web server thread waits for the main window to exist before
-/// it gives up pointing it anywhere (the window is built right after the
-/// server thread starts, in the same setup call).
+/// WebKitGTK has this long to finish loading the built-in startup page
+/// once the window exists.
+#[cfg(target_os = "linux")]
 const WINDOW_WAIT: Duration = Duration::from_secs(30);
 
-/// Starts the web server on a background thread, then points the main window
-/// at it, or at the built-in error page if it fails. May be called before the
-/// main window is built: the thread waits for the window (see [`WINDOW_WAIT`]).
-pub fn start_in_background(app: AppHandle) {
+/// Start Node alongside WebView creation. Setup sends the finished window,
+/// or drops the sender if creation fails. A slow first WebView2 launch must
+/// not turn a successful server start into a connection error.
+pub(crate) fn start_in_background(app: AppHandle) -> mpsc::Sender<tauri::WebviewWindow> {
+  let (built, window) = mpsc::channel::<tauri::WebviewWindow>();
   std::thread::Builder::new()
     .name("web-server".into())
     .spawn(move || {
       let port = port(&app);
-      let started = start(&app, port).and_then(|()| {
-        let window = wait_for_main_window(&app).ok_or("the main window did not open")?;
+      let started = start(&app, port);
+      let Some(window) = wait_for_window(window, &app.state::<WebServer>().shutting_down) else {
+        return shutdown_child_only(&app);
+      };
+      let started = started.and_then(|()| {
         #[cfg(target_os = "linux")]
         wait_for_startup_page(&app)?;
         child_running(&app, &app.state::<WebServer>())?;
@@ -183,33 +187,22 @@ pub fn start_in_background(app: AppHandle) {
           }
           supervise(&app);
         }
-        Err(err) => {
-          let _ = wait_for_main_window(&app);
-          fail(&app, &err);
-        }
+        Err(err) => fail(&app, &err),
       }
     })
     .expect("spawn web-server thread");
+  built
 }
 
-/// The main window, once setup has built it (polled; `None` after
-/// [`WINDOW_WAIT`] or when the app is shutting down).
-fn wait_for_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
-  let deadline = Instant::now() + WINDOW_WAIT;
-  loop {
-    if let Some(window) = crate::main_window(app) {
-      return Some(window);
+fn wait_for_window<T>(window: mpsc::Receiver<T>, closing: &AtomicBool) -> Option<T> {
+  while !closing.load(Ordering::SeqCst) {
+    match window.recv_timeout(Duration::from_millis(100)) {
+      Ok(handle) => return (!closing.load(Ordering::SeqCst)).then_some(handle),
+      Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+      Err(mpsc::RecvTimeoutError::Timeout) => continue,
     }
-    if Instant::now() >= deadline
-      || app
-        .state::<WebServer>()
-        .shutting_down
-        .load(Ordering::SeqCst)
-    {
-      return None;
-    }
-    std::thread::sleep(Duration::from_millis(10));
   }
+  None
 }
 
 // WebKitGTK can leave the startup page on screen if a fast local server
@@ -892,6 +885,29 @@ mod windows_job {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_slow_window_can_open_after_the_server_is_ready() {
+    let (built, window) = mpsc::channel();
+    let closing = AtomicBool::new(false);
+    std::thread::scope(|s| {
+      let waiting = s.spawn(|| wait_for_window(window, &closing));
+      std::thread::sleep(Duration::from_millis(220));
+      built.send(42).unwrap();
+      assert_eq!(waiting.join().unwrap(), Some(42));
+    });
+  }
+
+  #[test]
+  fn failed_or_cancelled_startup_releases_the_window_waiter() {
+    let (built, window) = mpsc::channel::<()>();
+    drop(built);
+    assert_eq!(wait_for_window(window, &AtomicBool::new(false)), None);
+
+    let (built, window) = mpsc::channel();
+    built.send(42).unwrap();
+    assert_eq!(wait_for_window(window, &AtomicBool::new(true)), None);
+  }
 
   #[test]
   fn sample_checks_use_only_development_profiles() {

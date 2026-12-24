@@ -116,12 +116,39 @@ function addDocsRoutes(routes, docsAliases, apiDir, parse) {
   if (!routes["/tools/api"]) throw new Error("Missing API documentation index");
 }
 
-function connectionSources(runtime) {
+// Presigned uploads go directly from the webview to object storage. Pin
+// the API's destinations at assembly time. The signed PUT authorizes one
+// object. The browser policy restricts the origin and path independently.
+const uploadPrefixes = {
+  media: ["/drops/", "/waves/", "/distribution/production/"],
+  ingest: ["/prod/drop-media-ingest/drops/", "/prod/wave-media-ingest/waves/"],
+  attachments: ["/production/attachments/incoming/"],
+  artwork: ["/originals/"],
+};
+
+function uploadSources(origins) {
+  if (origins === undefined) return [];
+  if (!origins || typeof origins !== "object" || Array.isArray(origins) ||
+      Object.keys(origins).length !== Object.keys(uploadPrefixes).length) {
+    throw new Error("Expected the four Desktop upload origins");
+  }
+  const bucketOrigin = /^https:\/\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.s3\.[a-z]{2}-[a-z]+-\d\.amazonaws\.com$/;
+  return Object.entries(uploadPrefixes).flatMap(([name, paths]) => {
+    const origin = origins[name];
+    if (!Object.hasOwn(origins, name) || typeof origin !== "string" || !bucketOrigin.test(origin)) {
+      throw new Error("Invalid Desktop upload origin for " + name);
+    }
+    return paths.map((prefix) => origin + prefix);
+  });
+}
+
+function connectionSources(runtime, uploadOrigins) {
   const sources = new Set([
     "'self'", "blob:", "http://ipc.localhost", "ipc://localhost",
     "https://d3lqz0a4bldqgf.cloudfront.net", "https://rpc.walletconnect.com",
     "https://rpc.walletconnect.org", "wss://relay.walletconnect.org",
     "wss://relay.walletconnect.com", "https://cloudflare-eth.com",
+    ...uploadSources(uploadOrigins),
   ]);
   for (const name of [
     "API_ENDPOINT", "BASE_ENDPOINT", "WS_ENDPOINT", "ALLOWLIST_API_ENDPOINT",
@@ -141,7 +168,7 @@ function connectionSources(runtime) {
 
 // Assembly only. The website provides parse5. No script text from a live
 // response, request or public upload enters the manifest.
-function buildProfile(appDir, parse, runtime, site, apiDir) {
+function buildProfile(appDir, parse, runtime, site, apiDir, uploadOrigins) {
   const routes = Object.create(null);
   let startup;
   let bootstrap;
@@ -162,7 +189,7 @@ function buildProfile(appDir, parse, runtime, site, apiDir) {
   if (!/(?:^|;)\s*script-src\s/i.test(site) || /(?:^|;)\s*script-src-(?:elem|attr)\s/i.test(site)) {
     throw new Error("Review the website script directives before Desktop assembly");
   }
-  return { site, startup, routes, docsAliases, connect: connectionSources(runtime) };
+  return { site, startup, routes, docsAliases, connect: connectionSources(runtime, uploadOrigins) };
 }
 
 function forRequest(req, profile) {
