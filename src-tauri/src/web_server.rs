@@ -4,9 +4,8 @@
 //
 //   <node> <web dir>/server.js     with PORT=<port>, HOSTNAME=127.0.0.1
 //
-// - Web dir: env DESKTOP_WEB_DIR, else `<resource dir>/web` (bundled).
-// - Node:    env DESKTOP_NODE, else `<resource dir>/node/node(.exe)` (bundled),
-//            else (debug builds only) `node` on PATH.
+// - The host uses the bundled web directory and Node runtime. Only debug
+//   builds with the development identifier accept overrides or Node on PATH.
 // - Port:    a new installation chooses 6529 or a free port in 3000-8000.
 //            Reuse it for sign-in and chat keys at http://localhost:<port>.
 // - The child gets a minimal environment, its output goes to
@@ -34,9 +33,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 pub(crate) mod exit_notice;
+mod launch;
 mod origin;
 mod readiness;
-pub(crate) use origin::ERROR_DATA_DIR;
+pub(crate) use launch::Launch;
+pub(crate) use origin::{error_page, ERROR_DATA_DIR};
 pub use origin::{pick_port, FALLBACK_PORTS, PREFERRED_PORT};
 use readiness::Listeners;
 pub const ENTRY_FILE: &str = "server.js";
@@ -65,27 +66,12 @@ const PROBE_INTERVAL: Duration = Duration::from_millis(50);
 /// (docs/child-lifeline.md).
 pub const ENV_STDIN_LIFELINE: &str = "DESKTOP_STDIN_LIFELINE";
 
-/// Host environment variables passed through to the Node child. Everything
-/// else is dropped.
-#[cfg(windows)]
-const PASSTHROUGH_ENV: &[&str] = &[
-  "SystemRoot",
-  "windir",
-  "SystemDrive",
-  "TEMP",
-  "TMP",
-  "USERPROFILE",
-  "APPDATA",
-  "LOCALAPPDATA",
-  "ProgramData",
-  "NUMBER_OF_PROCESSORS",
-  "PROCESSOR_ARCHITECTURE",
-];
-#[cfg(not(windows))]
-const PASSTHROUGH_ENV: &[&str] = &["HOME", "TMPDIR", "LANG", "LC_ALL", "TZ"];
-
-/// Fixed environment for the child. The web-bundle lane may add entries here.
-const CHILD_ENV: &[(&str, &str)] = &[("NODE_ENV", "production"), ("NEXT_TELEMETRY_DISABLED", "1")];
+fn development_profile(identifier: &str) -> bool {
+  identifier == launch::DEVELOPMENT_ID
+    || identifier.rsplit_once('.').is_some_and(|(base, name)| {
+      base == launch::DEVELOPMENT_ID && crate::instance_identifier(base, name).is_some()
+    })
+}
 
 /// Where the web server is in its life.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -358,16 +344,7 @@ fn fail(app: &AppHandle, err: &str) {
   log_host(app, &format!("web server failed: {err}"));
   set_status(app, Status::Failed(err.to_string()));
   shutdown_child_only(app);
-  let logs = app
-    .path()
-    .app_log_dir()
-    .map(|d| d.display().to_string())
-    .unwrap_or_default();
-  crate::window::show_error(
-    app,
-    &format!("{err}\n\nLogs: {logs}"),
-    origin::is_port_error(port(app), err),
-  );
+  crate::window::show_error(app, err);
 }
 
 fn shutdown_child_only(app: &AppHandle) {
@@ -427,28 +404,13 @@ pub struct WebPaths {
 
 /// Finds the web bundle and Node binary (see the module comment).
 pub fn locate(app: &AppHandle) -> Result<WebPaths, String> {
+  let launch = app.state::<Launch>();
   let resources = app.path().resource_dir().ok();
-  let web_dir = match std::env::var_os(ENV_WEB_DIR) {
-    Some(dir) => PathBuf::from(dir),
-    None => resources
-      .as_ref()
-      .map(|r| r.join(RESOURCE_WEB_DIR))
-      .ok_or("no resource directory for the web bundle")?,
-  };
+  let web_dir = launch
+    .web_dir(resources.as_deref())
+    .ok_or("no resource directory for the web bundle")?;
   let entry = entry_in(&web_dir)?;
-  let node = match std::env::var_os(ENV_NODE) {
-    Some(node) => PathBuf::from(node),
-    None => {
-      let bundled = resources.as_ref().map(|r| r.join(RESOURCE_NODE));
-      match bundled {
-        Some(path) if path.is_file() => path,
-        _ if cfg!(debug_assertions) => {
-          PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" })
-        }
-        _ => return Err("the bundled Node runtime is missing".into()),
-      }
-    }
-  };
+  let node = launch.node(resources.as_deref())?;
   let web_dir = std::path::absolute(&web_dir).map_err(|e| format!("web bundle directory: {e}"))?;
   Ok(WebPaths {
     web_dir,
@@ -526,25 +488,15 @@ fn start(app: &AppHandle, port: u16) -> Result<(), String> {
     // as long as it lives and never writes to it.
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .env_clear();
-  for key in PASSTHROUGH_ENV {
-    if let Some(value) = std::env::var_os(key) {
-      cmd.env(key, value);
-    }
-  }
-  for (key, value) in CHILD_ENV {
-    cmd.env(key, value);
-  }
-  cmd
-    .env("PORT", port.to_string())
-    .env("HOSTNAME", "127.0.0.1")
-    .env(ENV_STDIN_LIFELINE, "1")
-    .env("DESKTOP_RENDERER_DIR", &paths.web_dir);
-  // wallet-forwarding: the public address of this run's request-signing key,
-  // served to the browser page by GET /browser-connector/signer.
-  if let Some(signer) = crate::bridge::wallet::signer_address(app) {
-    cmd.env(crate::bridge::wallet::ENV_SIGNER, signer);
+    .stderr(Stdio::piped());
+  launch::server_environment(
+    &mut cmd,
+    &paths.web_dir,
+    port,
+    crate::bridge::wallet::signer_address(app).as_deref(),
+  )?;
+  if development_profile(&app.config().identifier) {
+    cmd.env("DESKTOP_DEVELOPMENT_PROFILE", "1");
   }
 
   let expected = startup_listeners(port, TcpListener::bind)
@@ -940,6 +892,22 @@ mod windows_job {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn sample_checks_use_only_development_profiles() {
+    assert!(development_profile("io.6529.desktop.dev"));
+    assert!(development_profile("io.6529.desktop.dev.sample-2"));
+    for other in [
+      "io.6529.desktop",
+      "io.6529.desktop.sample",
+      "io.6529.desktop.dev.",
+      "io.6529.desktop.dev.two.parts",
+      "io.6529.desktop.devtools",
+      "",
+    ] {
+      assert!(!development_profile(other), "{other}");
+    }
+  }
 
   #[test]
   fn only_fresh_installs_can_change_port() {

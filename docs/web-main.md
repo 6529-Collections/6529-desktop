@@ -18,6 +18,12 @@ check](../src-tauri/src/web_server/readiness.rs) waits for a response.
 The webview then opens the site. The [bridge](frames.md) supplies native
 features, including [browser wallet requests](wallet-forwarding.md).
 
+[The Desktop content security policy](../web/desktop-csp.cjs) controls which
+scripts run and which services the website can reach. During assembly,
+Desktop records a hash of each startup script and the inline data on each
+prerendered page. For pages it renders on demand, the server gives Next.js
+a fresh nonce for each response.
+
 ## Prepare logs for support
 
 Desktop limits each server or host log to 8 MiB. If the startup page reports
@@ -36,7 +42,13 @@ languages without a translation.
 ## Review a website change
 
 Record the source revision and the digest of the assembled web bundle.
-Check the page in an actual Desktop build. For a network operation, check
+Open the page in a packaged Desktop build and use its controls. A page can
+return HTTP 200 and display text even if its buttons never become active.
+Check the home page, the browser sign-in prompt and a Wave. If a frontend
+update changes how Next.js starts, review the scripts and run the
+[server tests](../web/server.test.mjs) against the new bundle.
+
+For a network operation, check
 that the affected views refresh when a block completes and agree with
 the replacement if the network changes that block.
 

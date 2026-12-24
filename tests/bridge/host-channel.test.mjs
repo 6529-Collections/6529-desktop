@@ -17,7 +17,7 @@ const FILES = ["00-core.js", "21-api-info-external.js", "22-nav.js", "30-deeplin
  * A page with the bridge loaded over a fake Tauri IPC. `failListen(event)`
  * decides whether `plugin:event|listen` fails for that event (per call).
  */
-function loadBridge({ failListen = () => false } = {}) {
+function loadBridge({ failListen = () => false, document = {} } = {}) {
   const invoked = [];
   const handlers = new Map(); // callback id -> fn
   const listeners = new Map(); // event -> [callback id]
@@ -60,7 +60,7 @@ function loadBridge({ failListen = () => false } = {}) {
     window,
     console,
     { platform: "Win32", userAgent: "test" },
-    {},
+    document,
   );
   const hostEmit = (event, payload) => {
     for (const id of listeners.get(event) || []) handlers.get(id)({ event, payload });
@@ -69,6 +69,47 @@ function loadBridge({ failListen = () => false } = {}) {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test("external links share one temporary notice and do not retry automatically", async () => {
+  const notices = [];
+  const document = {
+    body: { appendChild(node) { notices.push(node); } },
+    createElement() {
+      return {
+        style: {},
+        setAttribute(key, value) { this[key] = value; },
+        remove() { notices.splice(notices.indexOf(this), 1); },
+      };
+    },
+  };
+  const { window } = loadBridge({ document });
+  const calls = [];
+  const timers = [];
+  window.setTimeout = (fn, ms) => timers.push({ fn, ms });
+  window.__TAURI_INTERNALS__.invoke = (command, args) => {
+    assert.equal(command, "app_open_external");
+    calls.push(args.browser);
+    return calls.length <= 3 ? Promise.resolve() : Promise.reject("external-open-limit");
+  };
+  const url = "https://example.org/about";
+  assert.equal(window.api.openExternal(url), undefined);
+  window.api.openExternalChrome(url);
+  window.api.openExternalFirefox(url);
+  await tick();
+  assert.equal(notices.length, 0);
+  window.api.openExternalBrave(url);
+  window.api.openExternal(url);
+  await tick();
+  assert.deepEqual(calls, [null, "chrome", "firefox", "brave", null]);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].role, "status");
+  assert.equal(notices[0].textContent, "Too many links at once. Wait five seconds and try again.");
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 5000);
+  timers[0].fn();
+  assert.equal(notices.length, 0);
+  assert.equal(calls.length, 5);
+});
 
 test("navigationReady releases links only after both host subscriptions exist", async () => {
   const { window, invoked, hostEmit } = loadBridge();

@@ -26,6 +26,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+mod installer;
+use installer::Installer;
+
 /// One lock around every read-change-write of `auto.json`, in this process
 /// (review finding 3): a settings change during a download is never undone
 /// by the download's own save.
@@ -329,14 +332,11 @@ impl Updater<'_> {
     Ok(path)
   }
 
-  fn verify_candidate(&self, ready: &Ready) -> Result<PathBuf, String> {
+  fn verify_candidate(&self, ready: &Ready) -> Result<Installer, String> {
     self.check.running_build()?;
-    let path = self.staging().join(&ready.name);
-    if !still_matches(&path, ready.size, &ready.sha256) {
-      return Err("the download changed since it was checked".into());
-    }
-    self.check.installer(&path)?;
-    Ok(path)
+    let installer = Installer::open(self.staging(), ready)?;
+    self.check.installer(installer.path())?;
+    Ok(installer)
   }
 
   fn forget_candidate(&self, ready: &Ready) -> Result<(), String> {
@@ -403,8 +403,8 @@ impl Updater<'_> {
       .ok_or("no checked download of this release")?;
     // Nothing else in the folder the installer runs from (review note 9).
     sweep(&self.staging(), &[ready.name.as_str()]);
-    let path = match self.verify_candidate(&ready) {
-      Ok(path) => path,
+    let installer = match self.verify_candidate(&ready) {
+      Ok(installer) => installer,
       Err(e) => {
         self.forget_candidate(&ready)?;
         return Err(e);
@@ -436,23 +436,25 @@ impl Updater<'_> {
       .ok_or("an install is under way, or this release was refused")?;
     let mut policy_lock = None;
     let mut paused = None;
-    let result = self.apply.install(&path, &plan, relaunch, &mut || {
-      policy_lock = Some(INSTALL_POLICY.lock().unwrap_or_else(|p| p.into_inner()));
-      let check = latest().and_then(|(held, at)| {
-        if self.plan(&held, at).as_ref() != Ok(&plan) {
-          return Err("The release list changed. Check for updates again.".into());
-        }
-        if !relaunch {
-          let state = self.load();
-          if !state.auto || !state.check || super::machine::in_hold(at) {
-            return Err("Desktop paused the automatic update.".into());
+    let result = self
+      .apply
+      .install(installer.path(), &plan, relaunch, &mut || {
+        policy_lock = Some(INSTALL_POLICY.lock().unwrap_or_else(|p| p.into_inner()));
+        let check = latest().and_then(|(held, at)| {
+          if self.plan(&held, at).as_ref() != Ok(&plan) {
+            return Err("The release list changed. Check for updates again.".into());
           }
-        }
-        reserve()
+          if !relaunch {
+            let state = self.load();
+            if !state.auto || !state.check || super::machine::in_hold(at) {
+              return Err("Desktop paused the automatic update.".into());
+            }
+          }
+          reserve()
+        });
+        paused = check.err();
+        paused.is_none()
       });
-      paused = check.err();
-      paused.is_none()
-    });
     let permitted = policy_lock.is_some() && paused.is_none();
     drop(policy_lock);
     if let Some(why) = paused {
@@ -550,10 +552,6 @@ impl Updater<'_> {
       return Ok(false);
     }
     self.retire_image(&mut s);
-    let wb_path = s
-      .way_back
-      .as_ref()
-      .map(|w| self.way_back_dir().join(&w.name));
     let from = match &s.phase {
       Phase::Watching { from, .. } => Some(from.clone()),
       Phase::GoingBack { from, to, .. } if s.image.is_some() && to == &self.running => {
@@ -596,12 +594,18 @@ impl Updater<'_> {
       ))
     })();
     let signed = self.check.running_build().is_ok();
+    let recovery = s
+      .way_back
+      .as_ref()
+      .filter(|_| {
+        signed && list_allows && from.is_some() && self.platform == Some(Platform::WindowsX64)
+      })
+      .and_then(|w| Installer::open(self.way_back_dir(), w).ok());
     let at_hand = signed
       && match self.platform {
-        Some(Platform::WindowsX64) => s.way_back.as_ref().is_some_and(|w| {
-          let p = self.way_back_dir().join(&w.name);
-          still_matches(&p, w.size, &w.sha256) && self.check.installer(&p).is_ok()
-        }),
+        Some(Platform::WindowsX64) => recovery
+          .as_ref()
+          .is_some_and(|file| self.check.installer(file.path()).is_ok()),
         Some(Platform::MacArm64 | Platform::MacX64 | Platform::LinuxX64) => from
           .as_deref()
           .is_some_and(|f| self.apply.way_back_at_hand(None, f, linux_files)),
@@ -633,10 +637,7 @@ impl Updater<'_> {
     }
     match start {
       Start::GoBack { to } => {
-        let installer = match self.platform {
-          Some(Platform::WindowsX64) => wb_path.as_deref(),
-          _ => None,
-        };
+        let installer = recovery.as_ref().map(Installer::path);
         match self.apply.go_back(installer, &to, linux_files) {
           Ok(()) => Ok(true),
           // GoingBack is already on disk. Only the next launch can tell

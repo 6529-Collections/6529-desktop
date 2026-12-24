@@ -938,3 +938,61 @@ impl BridgeResponse {
     }
   }
 }
+
+#[cfg(test)]
+mod chain_policy_tests {
+  use super::{parse_request, Problem, Value, SEND_TRANSACTION, SIGN_TYPED_DATA_V4};
+  use serde_json::json;
+
+  const ORIGIN: &str = "http://localhost:6529";
+  const SEPOLIA: u64 = 11_155_111;
+
+  fn accepted_vector(fixtures: &Value, chain: u64) -> &Value {
+    fixtures["vectors"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|v| v["chainId"] == chain && v["expect"]["ok"] == true)
+      .expect("an accepted website request for this chain")
+  }
+
+  fn check_chain_policy(input: &Value, chain: u64) {
+    assert!(parse_request(input, &[1, SEPOLIA], ORIGIN).is_ok());
+    let result = parse_request(input, &[1], ORIGIN);
+    if chain == 1 {
+      assert!(result.is_ok());
+    } else {
+      assert_eq!(result.err(), Some(Problem::WrongChain));
+    }
+  }
+
+  #[test]
+  fn transaction_rules_respect_the_host_chain_list() {
+    let fixtures: Value =
+      serde_json::from_str(include_str!("testdata/website-transactions.json")).unwrap();
+    for chain in [1, SEPOLIA] {
+      let tx = &accepted_vector(&fixtures, chain)["transaction"];
+      let request = json!({
+        "method": SEND_TRANSACTION,
+        "params": [tx],
+        "address": tx["from"],
+        "chainId": chain,
+      });
+      check_chain_policy(&request, chain);
+    }
+  }
+
+  #[test]
+  fn safe_rules_respect_the_host_chain_list() {
+    let fixtures: Value =
+      serde_json::from_str(include_str!("testdata/website-safetx-vectors.json")).unwrap();
+    let vector = accepted_vector(&fixtures, SEPOLIA);
+    let request = json!({
+      "method": SIGN_TYPED_DATA_V4,
+      "params": [fixtures["signer"], vector["payload"]],
+      "address": fixtures["signer"],
+      "chainId": SEPOLIA,
+    });
+    check_chain_policy(&request, SEPOLIA);
+  }
+}

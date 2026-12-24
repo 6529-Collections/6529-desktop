@@ -11,9 +11,9 @@
 #                 e.g. WEB_DIST=<repo>/web-dist-main) or auto
 #   ENGINE_OUT    engine/build-engine.sh output (c6529.exe, client-signer.exe,
 #                 ENGINE.built at the commit in engine/ENGINE.pin) [<repo>/target/engine]
-#   NODE_DIR      optional: an extracted official node-v<ver>-win-x64 folder to
-#                 take node.exe from. Default: download the zip from nodejs.org
-#                 into $DIST_DIR/cache and verify it against packaging/node.pin.
+#   NODE_DIR      optional: node.exe must match the pinned win-x64 zip.
+#                 The build verifies the zip from the release context or
+#                 $DIST_DIR/cache, downloading it from nodejs.org if missing.
 #   DIST_DIR      where artifacts go                           [<repo>/target/dist]
 #   CARGO_TARGET_DIR  Cargo target dir                         [<repo>/target]
 #   CARGO_WRAPPER optional command prefix for the build, e.g. a build lock
@@ -132,12 +132,7 @@ check_sharp_version "$web"
 [ $production -eq 0 ] || check_release_source "$web" check
 log "web bundle layout: $(web_layout "$web")"
 check_engine "$engine" .exe
-if [ -n "${NODE_DIR:-}" ]; then
-  node_exe="$NODE_DIR/node.exe"
-  log "node: $node_exe (from NODE_DIR; archive checksum not re-checked)"
-else
-  node_exe="$(fetch_node win-x64 "$dist/cache")"
-fi
+node_exe="$(fetch_node win-x64 "$dist/cache" "${NODE_DIR:-}")"
 check_node "$node_exe"
 
 mkdir -p "$dist"

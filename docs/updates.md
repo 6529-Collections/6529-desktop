@@ -4,6 +4,10 @@ Desktop reads the [release list](https://6529.io/desktop/releases.json)
 to find builds for its platform and channel. The [download page](https://6529.io/desktop)
 shows the versions offered for manual installation.
 
+Starting with RC11, Desktop uses [6529 Updater](https://github.com/6529-Collections/6529-updater)
+to select the package and check its size and digest. Desktop verifies
+the signed release list and decides when to install an update.
+
 ## What the app does
 
 The [update checker](../src-tauri/src/updates/check.rs) evaluates the list,
@@ -46,7 +50,7 @@ The restored version runs its own check. On Windows and macOS,
 If a Mac reports an error during the exchange, quit and reopen Desktop.
 Desktop keeps the saved app and checks which version opens before it
 confirms the update or retries the installation. If a different account
-installed the app, Desktop checks both its private folder and the folder
+installed the app, Desktop checks both its own recovery folder and the folder
 beside the app. If neither saved copy verifies or both match, keep the
 files and reinstall a verified release manually.
 
@@ -68,7 +72,13 @@ download page for the current release.
 ### Updating an AppImage
 
 Open the AppImage from a folder you own. The file and folder must allow
-only you to make changes. Desktop checks the size and SHA-256 of both
+only you to make changes. If Desktop says the folder needs to be
+writable, check the permissions on both the folder and the file. You
+need permission to write to the folder and run the file. A shared
+folder that lets other people write to it cannot update in place.
+For a managed installation, ask the administrator to update it.
+
+Desktop checks the size and SHA-256 of both
 the installed file and the download against the signed list. You can
 choose the filename before the update. Keep the same path until Desktop
 finishes checking the new version. A launcher that points to this file
@@ -87,8 +97,9 @@ Keep these files until a working version opens. If the folder reaches that
 limit, install the latest supported version from the download page.
 Do not open a saved file based on its name alone.
 
-Builds that only show a download link need one manual update to get this
-capability.
+RC10 and earlier Linux builds only show a download link. Download the
+new AppImage manually, quit the old version and open the new file.
+Starting with RC11, eligible AppImages can install later updates in place.
 
 ## Public verification keys
 
@@ -109,6 +120,11 @@ corresponds to `alias/6529-desktop-releases-pq`. A key identifier alone
 does not establish that a release carries a valid signature.
 
 ## Tests
+
+The [updater source](../crates/updater-6529/) that Desktop compiles is
+part of this repository. Run `python3 -IB crates/updater-6529/verify.py`
+from the repository root to check the files and Cargo lockfile against
+the [recorded hashes](../crates/updater-6529/UPSTREAM).
 
 [The checks workflow](../.github/workflows/checks.yml) runs the default
 build and the `update-feed` and `auto-install` configurations. It runs the

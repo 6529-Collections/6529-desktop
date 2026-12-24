@@ -73,6 +73,13 @@ pub trait Host: Send + Sync {
   fn origin(&self) -> Option<String>;
   /// The deep-link scheme of this build.
   fn scheme(&self) -> String;
+  /// Linux checks the desktop handler before each actual browser launch.
+  #[cfg(all(target_os = "linux", not(test)))]
+  fn wallet_return_ready(&self) -> bool;
+  #[cfg(any(not(target_os = "linux"), test))]
+  fn wallet_return_ready(&self) -> bool {
+    true
+  }
   /// Opens `url` in the system browser.
   fn open_browser(&self, url: &str) -> Result<(), String>;
   /// One log line (never carries request data).
@@ -221,6 +228,31 @@ fn now_ms() -> u64 {
     .duration_since(UNIX_EPOCH)
     .map(|d| d.as_millis() as u64)
     .unwrap_or(0)
+}
+
+fn check_launch(
+  ready: impl FnOnce() -> bool,
+  still_pending: impl FnOnce() -> bool,
+  deadline: Instant,
+) -> Result<(), BridgeResponse> {
+  // The handler check can take time. Check the deadline and request again
+  // after it finishes, without holding the wallet lock while it runs.
+  let confirmed = ready();
+  if Instant::now() >= deadline {
+    Err(BridgeResponse::fail(BridgeCode::Expired, "timed-out"))
+  } else if !still_pending() {
+    Err(BridgeResponse::fail(
+      BridgeCode::Cancelled,
+      "profile-changed",
+    ))
+  } else if !confirmed {
+    Err(BridgeResponse::fail(
+      BridgeCode::Failed,
+      "browser-not-opened",
+    ))
+  } else {
+    Ok(())
+  }
 }
 
 fn new_request_id() -> Zeroizing<String> {
@@ -420,19 +452,8 @@ impl Forwarder {
       request.method.name()
     ));
     self.host.status_changed(self.status());
-    // Cancelled in the meantime (cancel, sign-out, new page): do not open.
-    let still_pending = {
-      let inner = self.lock();
-      inner
-        .pending
-        .iter()
-        .any(|p| p.ticket == ticket && p.checked_epoch == inner.session_epoch)
-    };
-    if !still_pending {
-      self.end(
-        ticket,
-        BridgeResponse::fail(BridgeCode::Cancelled, "profile-changed"),
-      );
+    if let Err(response) = self.check_browser(ticket, deadline) {
+      self.end(ticket, response);
     } else if self.host.open_browser(&url).is_err() {
       self
         .host
@@ -786,6 +807,20 @@ impl Forwarder {
     self.lock().session_epoch += 1;
   }
 
+  fn check_browser(&self, ticket: u64, deadline: Instant) -> Result<(), BridgeResponse> {
+    check_launch(
+      || self.host.wallet_return_ready(),
+      || {
+        let inner = self.lock();
+        inner
+          .pending
+          .iter()
+          .any(|p| p.ticket == ticket && !p.verifying && p.checked_epoch == inner.session_epoch)
+      },
+      deadline,
+    )
+  }
+
   /// `window.desktopWallet.reopen()`: opens the pending request's page again
   /// (the user closed the tab). At most once per `REOPEN_INTERVAL` and
   /// `MAX_REOPENS` times per request, and not once the wallet has answered.
@@ -805,14 +840,17 @@ impl Forwarder {
           p.reopens += 1;
           p.last_open = now;
         }
-        allowed.then(|| p.url.clone())
+        allowed.then(|| (p.ticket, p.deadline, p.url.clone()))
       });
       drop(inner);
       self.finish_all(ended);
       url
     };
     match url {
-      Some(url) => {
+      Some((ticket, deadline, url)) => {
+        if self.check_browser(ticket, deadline).is_err() {
+          return false;
+        }
         if self.host.open_browser(&url).is_err() {
           self
             .host
@@ -1151,5 +1189,45 @@ impl Forwarder {
   /// Tests: how many transaction requests are remembered for late hashes.
   pub fn test_late_count(&self) -> usize {
     self.lock().late.len()
+  }
+}
+
+#[cfg(test)]
+mod launch_tests {
+  use super::*;
+  use std::cell::Cell;
+
+  #[test]
+  fn wallet_return_requires_confirmation_for_every_launch() {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    assert!(check_launch(|| true, || true, deadline).is_ok());
+    assert_eq!(
+      check_launch(|| false, || true, deadline),
+      Err(BridgeResponse::fail(
+        BridgeCode::Failed,
+        "browser-not-opened"
+      ))
+    );
+  }
+
+  #[test]
+  fn wallet_return_observes_cancellation_and_expiry_during_the_check() {
+    let pending = Cell::new(true);
+    let confirm = || {
+      pending.set(false);
+      true
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    assert_eq!(
+      check_launch(confirm, || pending.get(), deadline),
+      Err(BridgeResponse::fail(
+        BridgeCode::Cancelled,
+        "profile-changed"
+      ))
+    );
+    assert_eq!(
+      check_launch(|| true, || true, Instant::now()),
+      Err(BridgeResponse::fail(BridgeCode::Expired, "timed-out"))
+    );
   }
 }

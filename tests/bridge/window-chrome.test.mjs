@@ -7,7 +7,7 @@ const script = readFileSync(new URL("../../src-tauri/src/window_chrome/window-ch
 
 // Model the observed mutations, including writes of an unchanged attribute.
 // Bound the microtask queue so a parser-starving regression fails promptly.
-function start(platform, optedIn) {
+function start(platform, optedIn, url = "http://localhost:6529/") {
   const attributes = new Map();
   const pending = new Set();
   const observers = new Set();
@@ -38,7 +38,7 @@ function start(platform, optedIn) {
     addEventListener() {},
   };
   const window = {
-    location: new URL("http://localhost:6529/"),
+    location: new URL(url),
     __TAURI_INTERNALS__: { async invoke(command) { commands.push(command); } },
     addEventListener() {},
   };
@@ -82,6 +82,24 @@ test("fallback stylesheet settles while waiting for the body", () => {
 });
 
 for (const platform of ["linux", "windows", "macos"]) {
+  test(platform + " installs window chrome on the platform's built-in origin", () => {
+    for (const [url, expected] of [
+      ["http://tauri.localhost/index.html", platform === "windows"],
+      ["http://tauri.localhost:80/error.html?port#detail", platform === "windows"],
+      ["tauri://localhost/error.html", platform !== "windows"],
+      ["http://tauri.localhost:4321/", false],
+      ["https://tauri.localhost/", false],
+      ["https://tauri.localhost:4321/", false],
+      ["tauri://localhost:4321/", false],
+      ["tauri://tauri.localhost/", false],
+    ]) {
+      const page = start(platform, false, url);
+      page.parseBody();
+      assert.equal(page.attributes.has("data-desktop-platform"), expected, url);
+      assert.deepEqual(page.commands, [], url);
+    }
+  });
+
   test(platform + " handles late opt-in and restores a removed attribute once", () => {
     const app = start(platform, false);
     app.parseBody();

@@ -66,6 +66,17 @@ impl Harness {
       }))
       .unwrap()
   }
+
+  fn select_profile(&self) {
+    self
+      .auth
+      .save_profiles(&json!({
+        "version": 1,
+        "accounts": [{ "address": ADDR, "authSessionVersion": "v2" }],
+        "activeAddress": ADDR,
+      }))
+      .unwrap();
+  }
 }
 
 fn assert_no_token_leak(api: &MockApi, value: &Value) {
@@ -172,24 +183,21 @@ fn invalid_requests_are_rejected_before_any_call() {
   );
   assert_eq!(
     h.auth
-      .create_connection_share(&json!({ "encrypted_device_setup": "private-key" }))
+      .create_connection_share(&json!({ "encrypted_device_setup": "private-key" }), |_| {
+        panic!("invalid requests must not prompt")
+      })
       .unwrap_err()
       .message(),
     "Invalid native connection share request"
   );
   assert_eq!(
     h.auth
-      .create_connection_share(&json!({ "client_type": "desktop" }))
+      .create_connection_share(&json!({ "client_type": "desktop" }), |_| {
+        panic!("invalid requests must not prompt")
+      })
       .unwrap_err()
       .message(),
     "Invalid native connection share request"
-  );
-  assert_eq!(
-    h.auth
-      .create_legacy_desktop_connection_share(&json!({ "access_token": 1 }))
-      .unwrap_err()
-      .message(),
-    "Invalid legacy desktop connection share request"
   );
   assert_eq!(
     h.auth
@@ -402,16 +410,28 @@ fn failed_logout_keeps_token_for_explicit_removal() {
 fn connection_share_with_and_without_source_proof() {
   let h = harness("share");
   let session = h.login();
+  h.select_profile();
   let token = h.stored("desktop").unwrap();
   let share = h
     .auth
-    .create_connection_share(&json!({
-      "access_token": session["access_token"],
-      "target_client_type": "native",
-      "encrypted_device_setup": SETUP,
-      "client_type": "desktop",
-      "client_address": ADDR,
-    }))
+    .create_connection_share(
+      &json!({
+        "access_token": session["access_token"],
+        "target_client_type": "native",
+        "encrypted_device_setup": SETUP,
+        "client_type": "desktop",
+        "client_address": ADDR,
+      }),
+      |message| {
+        assert!(message.contains(ADDR_LC));
+        assert!(message.contains("mobile device"));
+        assert!(message.contains("encrypted device setup"));
+        assert!(!message.contains(SETUP));
+        assert!(!message.contains(token.as_str()));
+        assert!(!message.contains(session["access_token"].as_str().unwrap()));
+        true
+      },
+    )
     .unwrap();
   assert_eq!(share["target_client_type"], "native");
   assert!(share["deep_link_path"]
@@ -427,9 +447,17 @@ fn connection_share_with_and_without_source_proof() {
   );
   assert_no_token_leak(&h.api, &share);
 
-  // No proof: target only (defaulting to native), no token read.
+  // Without a proof, only the target goes into the request body.
   h.auth
-    .create_connection_share(&json!({ "access_token": session["access_token"] }))
+    .create_connection_share(
+      &json!({ "access_token": session["access_token"] }),
+      |message| {
+        assert!(message.contains(ADDR_LC));
+        assert!(message.contains("mobile device"));
+        assert!(!message.contains("encrypted device setup"));
+        true
+      },
+    )
     .unwrap();
   let body = h.api.last_request().body;
   assert_eq!(body, json!({ "target_client_type": "native" }));
@@ -445,7 +473,7 @@ fn connection_share_with_and_without_source_proof() {
   });
   assert_eq!(
     h.auth
-      .create_connection_share(&json!({ "target_client_type": "desktop" }))
+      .create_connection_share(&json!({ "target_client_type": "desktop" }), |_| true)
       .unwrap_err()
       .message(),
     "Native connection share response client type mismatch"
@@ -453,7 +481,10 @@ fn connection_share_with_and_without_source_proof() {
   // A proof for a session that is not stored fails like Electron.
   assert_eq!(
     h.auth
-      .create_connection_share(&json!({ "client_type": "native", "client_address": ADDR }))
+      .create_connection_share(
+        &json!({ "client_type": "native", "client_address": ADDR }),
+        |_| true,
+      )
       .unwrap_err()
       .message(),
     "Invalid session"
@@ -461,40 +492,92 @@ fn connection_share_with_and_without_source_proof() {
 }
 
 #[test]
-fn legacy_share_returns_the_shared_legacy_token() {
-  let h = harness("legacy");
+fn connection_share_requires_a_matching_selected_profile_and_fresh_approval() {
+  let h = harness("share-confirmation");
   let session = h.login();
-  let share = h
+  let request = json!({
+    "client_type": "desktop", "client_address": ADDR,
+    "access_token": session["access_token"], "target_client_type": "desktop",
+  });
+  let before = h.api.requests().len();
+  let unexpected = |_: String| -> bool { panic!("unexpected connection prompt") };
+  assert!(h
     .auth
-    .create_legacy_desktop_connection_share(&json!({
-      "access_token": session["access_token"],
-      "client_type": "desktop",
-      "client_address": ADDR,
-    }))
-    .unwrap();
-  assert!(share["refresh_token"].is_string());
-  assert!(share["deep_link_path"].as_str().unwrap().contains("token="));
-  let req = h.api.last_request();
-  assert_eq!(req.path, "/api/auth/connection-share/legacy-desktop");
+    .create_connection_share(&request, unexpected)
+    .is_err());
+  h.select_profile();
+  let mut other = request.clone();
+  other["client_address"] = json!("0x00000000000000000000000000000000000000bb");
+  assert!(h.auth.create_connection_share(&other, unexpected).is_err());
+
+  let canceled = h
+    .auth
+    .create_connection_share(&request, |message| {
+      assert!(message.contains(ADDR_LC));
+      assert!(message.contains("another computer"));
+      assert!(h
+        .auth
+        .create_connection_share(&request, unexpected)
+        .is_err());
+      false
+    })
+    .unwrap_err();
+  assert_eq!(canceled.message(), "Connection sharing canceled");
+  let changed = h
+    .auth
+    .create_connection_share(&request, |_| {
+      h.auth
+        .save_profiles(&json!({ "version": 1, "accounts": [], "activeAddress": null }))
+        .unwrap();
+      true
+    })
+    .unwrap_err();
+  assert_eq!(changed.message(), "Invalid session");
+  assert_eq!(h.api.requests().len(), before);
+}
+
+#[test]
+fn connection_share_checks_the_confirmed_account_without_a_source_proof() {
+  let h = harness("share-account");
+  let session = h.login();
+  h.select_profile();
+  let request = json!({ "access_token": session["access_token"] });
+  let before = h.api.requests().len();
+  assert!(h.auth.create_connection_share(&request, |_| false).is_err());
+  assert_eq!(h.api.requests().len(), before);
+  h.api.push_next(Canned {
+    status: 201,
+    body: json!({
+      "connection_share_code": "c", "expires_at": "t", "role": null,
+      "address": "0x00000000000000000000000000000000000000bb",
+      "target_client_type": "native", "deep_link_path": "/x",
+    }),
+    headers: vec![],
+  });
   assert_eq!(
-    req.body["native_refresh_token"],
-    h.stored("desktop").unwrap().as_str()
+    h.auth
+      .create_connection_share(&request, |_| true)
+      .unwrap_err()
+      .message(),
+    "Invalid session"
   );
-  // Never this app's own native refresh token.
-  assert_no_token_leak(&h.api, &share);
 }
 
 #[test]
 fn redeem_stores_the_new_session() {
   let h = harness("redeem");
   let session = h.login();
+  h.select_profile();
   let share = h
     .auth
-    .create_connection_share(&json!({
-      "access_token": session["access_token"],
-      "target_client_type": "desktop",
-      "encrypted_device_setup": SETUP,
-    }))
+    .create_connection_share(
+      &json!({
+        "access_token": session["access_token"],
+        "target_client_type": "desktop",
+        "encrypted_device_setup": SETUP,
+      }),
+      |_| true,
+    )
     .unwrap();
   h.auth
     .remove_refresh_token(&json!({ "client_address": ADDR }))
@@ -544,10 +627,23 @@ fn profiles_round_trip_and_drop_signed_out_accounts() {
   let restored = h.auth.restore_profiles(&state).unwrap();
   assert_eq!(restored["accounts"].as_array().unwrap().len(), 2);
   assert_eq!(restored["activeAddress"], ADDR_LC);
+  assert_eq!(restored["accounts"][0]["jwt"], session["access_token"]);
+  assert_eq!(restored["accounts"][1]["address"], other);
+  assert_eq!(restored["accounts"][1].get("jwt"), Some(&Value::Null));
   assert_no_token_leak(&h.api, &restored);
   // Saved: a fresh page state is ignored on the next restore.
   let empty = json!({ "version": 1, "accounts": [], "activeAddress": null });
   assert_eq!(h.auth.restore_profiles(&empty).unwrap(), restored);
+  let mut switched = state.clone();
+  switched["activeAddress"] = json!(other);
+  h.auth.save_profiles(&switched).unwrap();
+  let selected = h.auth.restore_profiles(&empty).unwrap();
+  assert_eq!(selected["activeAddress"], other);
+  assert_eq!(selected["accounts"][0].get("jwt"), Some(&Value::Null));
+  assert_eq!(selected["accounts"][0]["profileHandle"], "h1");
+  assert_eq!(selected["accounts"][0]["authSessionVersion"], "v2");
+  assert_eq!(selected["accounts"][1]["jwt"], "legacy");
+  assert_no_token_leak(&h.api, &selected);
   // After logout the v2 account has no session and is dropped.
   h.auth
     .remove_refresh_token(&json!({ "client_address": ADDR }))
@@ -557,6 +653,7 @@ fn profiles_round_trip_and_drop_signed_out_accounts() {
   assert_eq!(after["accounts"].as_array().unwrap().len(), 1);
   assert_eq!(after["accounts"][0]["address"], other);
   assert_eq!(after["activeAddress"], Value::Null);
+  assert_eq!(after["accounts"][0].get("jwt"), Some(&Value::Null));
   assert!(h.auth.check_restart_allowed().is_err());
   // Profile file on disk holds ciphertext only.
   let text = std::fs::read_to_string(h.auth.profiles().file()).unwrap();

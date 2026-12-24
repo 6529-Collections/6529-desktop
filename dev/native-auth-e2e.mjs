@@ -50,8 +50,11 @@ async function evaluate(expression) {
   return { url: target.url, value: result.result.result.value };
 }
 
-// Runs in the page. Uses only window.nativeAuth and fetch, like the website.
+// Run only on the sample site with a development profile.
 const pageScript = `(async () => {
+  if (document.documentElement.dataset.developmentProfile !== "1") {
+    throw new Error("Open the sample site with a development profile.");
+  }
   const API = ${JSON.stringify(api)};
   const A = "0x00000000000000000000000000000000000000Aa";
   const na = window.nativeAuth;
@@ -71,7 +74,7 @@ const pageScript = `(async () => {
   out.saved = u(await na.saveProfiles(state));
   out.restoredAgain = await na.restoreProfiles(empty);
   out.share = await na.createConnectionShare({ access_token: out.refresh.access_token, target_client_type: "desktop", client_type: "desktop", client_address: A });
-  out.legacy = await na.createLegacyDesktopConnectionShare({ access_token: out.refresh.access_token, client_type: "desktop", client_address: A });
+  out.legacy = await err(na.createLegacyDesktopConnectionShare());
   out.redeem = await na.redeemConnectionShare({ access_token: out.refresh.access_token, connection_share_code: out.share.connection_share_code, target_client_type: "desktop" });
   await next({ status: 429, body: { error: "Too many requests" }, headers: { "Retry-After": "7" } });
   out.refresh429 = await na.sessionRefresh({ client_address: A });
@@ -139,8 +142,11 @@ check("restoreProfiles/saveProfiles round trip",
     out.restoredAgain.accounts[0].jwt === out.refresh.access_token &&
     out.restoredAgain.accounts[0].refreshToken === null &&
     out.restoredAgain.activeAddress === "0x00000000000000000000000000000000000000aa");
-check("createConnectionShare / legacy / redeem",
-  out.share.target_client_type === "desktop" && typeof out.legacy.deep_link_path === "string" &&
+check("legacy sharing rejects locally", out.legacy.isError &&
+  out.legacy.message === "Legacy connection sharing is unavailable. Use a share code." &&
+  !requests.some((r) => r.path === "/api/auth/connection-share/legacy-desktop"));
+check("createConnectionShare / redeem",
+  out.share.target_client_type === "desktop" && typeof out.share.connection_share_code === "string" &&
   out.redeem.native_refresh_token === "" && out.redeem.client_type === "desktop");
 check("sessionRefresh API failure resolves as NativeAuthFailure data",
   out.refresh429.kind === "native-auth-api-error" && out.refresh429.status === 429 &&

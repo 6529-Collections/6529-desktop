@@ -2,8 +2,8 @@
 //
 // window.nativeAuth: the Electron preload's `nativeAuth` object
 // (6529-core electron-src/preload.ts) on top of the bridge-auth commands
-// (src-tauri/src/bridge/auth.rs). Same method names, arguments and promise
-// results:
+// (src-tauri/src/bridge/auth.rs). Legacy sharing rejects locally.
+// For the remaining methods:
 // - void methods resolve with `undefined`;
 // - failures reject with an `Error` carrying the host's message;
 // - sessionRefresh resolves API failures as
@@ -70,8 +70,9 @@ const nativeAuth = Object.freeze({
   createConnectionShare: function (request) {
     return call("native_auth_connection_share", { request: request });
   },
-  createLegacyDesktopConnectionShare: function (request) {
-    return call("native_auth_legacy_desktop_connection_share", { request: request });
+  // Keep the method name for compatibility with the Electron bridge.
+  createLegacyDesktopConnectionShare: function () {
+    return Promise.reject(new Error("Legacy connection sharing is unavailable. Use a share code."));
   },
   redeemConnectionShare: function (request) {
     return call("native_auth_redeem_connection_share", { request: request });

@@ -19,7 +19,8 @@ if (process.env.DESKTOP_STDIN_LIFELINE === "1") {
 }
 
 const objects = ["api", "nativeAuth", "store", "notifications", "updater", "seedConnector"];
-const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fake web</title>
+const developmentProfile = process.env.DESKTOP_DEVELOPMENT_PROFILE === "1" ? "1" : "0";
+const page = `<!doctype html><html lang="en" data-development-profile="${developmentProfile}"><head><meta charset="utf-8"><title>Fake web</title>
 <style>body{background:#131316;color:#e6e6ea;font:15px system-ui;padding:2rem}a{color:#7cf}button{margin:.2rem}pre{background:#1d1d22;padding:.75rem}</style></head>
 <body><h1>6529 Desktop fake web</h1>
 <p>origin: <b id="origin"></b></p><p>typeof window.api: <b id="api"></b></p>
@@ -109,11 +110,11 @@ function start() {
       return res.writeHead(204).end();
     }
     // Bridge self-test (bridge-misc lane): calls every bridge method, prints PASS/FAIL.
-    if (req.url.split("?")[0] === "/bridge-selftest.html") {
-      const file = fs.readFileSync(path.join(__dirname, "bridge-selftest.html"));
-      return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(file);
+    if (route === "/bridge-selftest.html") {
+      res.setHeader("Cache-Control", "no-store");
+      return sendFile(res, "bridge-selftest.html", (html) => html.replace("__DEVELOPMENT_PROFILE__", developmentProfile));
     }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page);
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(page);
   };
   const primary = http.createServer(handle);
   const failed = (error) => {

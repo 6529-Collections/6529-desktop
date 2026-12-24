@@ -34,6 +34,24 @@ A cross-origin frame on Windows can see WebView2 messaging objects.
 Native command permission still depends on the caller’s origin.
 Do not grant general filesystem or shell access to the page.
 
+## Opening browser links
+
+Desktop can open three external links in five seconds. The default
+browser and the named browsers share this limit. If you see a notice,
+wait five seconds and open the link again. Desktop does not queue it.
+
+## Confirming a request
+
+When you create a sign-in code, Desktop opens a system dialog. Check
+the account and the type of device. The dialog also says whether the
+code includes your encrypted device setup. Anyone with the code can
+sign in to that account. Cancel if you did not request the code.
+
+In builds with automatic updates, Desktop also asks you to confirm
+before it turns off either update setting. The dialog lists both
+settings and shows the proposed changes. If you cancel or close the
+dialog, both settings stay as they were.
+
 ## Checking a change
 
 Use the [sample site](dev.md) and its [frame test](../dev/fake-web/frames.html).

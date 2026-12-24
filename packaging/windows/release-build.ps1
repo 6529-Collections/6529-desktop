@@ -97,9 +97,13 @@ function Make-Zip([string]$Directory, [string]$Archive) {
   try { & $SevenZip a -tzip -mx=1 $Archive '.' -bso0; Check-Exit 'create archive' }
   finally { Pop-Location }
 }
-function Valid-Signature([string]$File) {
-  $signature = Get-AuthenticodeSignature $File
+. "$PSScriptRoot/release-publisher.ps1"
+function Valid-Signature([string]$File, [string]$Role = 'Desktop') {
+  $signature = Get-AuthenticodeSignature -LiteralPath $File
   if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode signature: $File" }
+  if (-not (Test-ReleasePublisher $signature.SignerCertificate $Role)) {
+    throw "Unexpected $Role publisher for $File"
+  }
 }
 function Run-Bash([string]$Script) {
   & $Bash -lc $Script
@@ -121,7 +125,7 @@ if ($Phase -eq 'Verify') {
   Expand-Zip $setup $unpacked
   $runtime = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter 'node.exe')
   if ($runtime.Count -ne 1) { throw 'Expected a single Node.js runtime in the installer' }
-  Valid-Signature $runtime[0].FullName
+  Valid-Signature $runtime[0].FullName -Role Node
   $actual = & $runtime[0].FullName --version
   Check-Exit 'bundled Node.js version'
   if ($actual -cne ('v' + (Read-Pin 'packaging/node.pin' 'version'))) { throw 'Installer Node.js version differs from pin' }
@@ -178,9 +182,8 @@ if ($Phase -eq 'Inputs') {
   # every 6529 Network change (web/wallet-tables.cjs).
   & node (Join-Path $Repo 'web/wallet-tables.cjs') check (Join-Path $Context 'web/BUILD.json') $Repo
   Check-Exit 'compare the bundled website 6529 Network table with the host copy'
-  # The signed rc.2 installer the engine programs come from, as a private
-  # transfer like the web bundle: 6529.io's download route hands out only the
-  # newest release's files, so rc.2 is no longer reachable there.
+  # The release job supplies the signed RC2 installer. Verify the complete
+  # package and both pinned Core programs before reusing them.
   $baseline = Get-Asset '6529-Desktop_0.1.0-rc.2_windows-x64-setup.exe'
   if ((Get-FileHash $baseline -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6ca8ee99fb899c7a62c94bc56bca0c66293cd452dae9ae2368790ae021171a09') { throw 'Baseline installer checksum mismatch' }
   Valid-Signature $baseline
@@ -201,7 +204,13 @@ if ($Phase -eq 'Inputs') {
   }
   if ((& (Join-Path $engineDir 'c6529.exe') --version) -ne "c6529 ${EngineVersion}+g$($EngineCommit.Substring(0, 12))") { throw 'Engine version mismatch' }
   if ((& (Join-Path $engineDir 'client-signer.exe') --version) -ne "client-signer $EngineVersion") { throw 'Signer version mismatch' }
-  "commit=$EngineCommit`nversion=$EngineVersion" | Set-Content (Join-Path $engineDir 'ENGINE.built')
+  $engineStamp = @(
+    "commit=$EngineCommit"
+    "version=$EngineVersion"
+    "sha256.c6529.exe=$($engineHashes['c6529.exe'])"
+    "sha256.client-signer.exe=$($engineHashes['client-signer.exe'])"
+  )
+  [IO.File]::WriteAllText((Join-Path $engineDir 'ENGINE.built'), ($engineStamp -join "`n") + "`n", [Text.Encoding]::ASCII)
   $env:RELEASE_CONTEXT = $Context
   Package-Environment $Context
   Run-Bash @'

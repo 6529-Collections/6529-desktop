@@ -138,12 +138,14 @@ check_sharp_version() { # <web dir>
 
 # 6529 Core binaries built by engine/build-engine.sh at the pinned commit.
 check_engine() { # <dir> <exe suffix>
-  local commit
+  local commit version
   commit="$(pin_value "$repo_root/engine/ENGINE.pin" commit)"
+  version="$(pin_value "$repo_root/engine/ENGINE.pin" version)"
   [ -x "$1/c6529$2" ] || die "no c6529$2 in $1 (build it with engine/build-engine.sh)"
   [ -x "$1/client-signer$2" ] || die "no client-signer$2 in $1"
-  grep -qx "commit=$commit" "$1/ENGINE.built" 2>/dev/null \
-    || die "$1/ENGINE.built does not name the pinned engine commit $commit"
+  . "$repo_root/engine/stamp.sh" || die "cannot load engine stamp checks"
+  engine_stamp_matches "$1" "$2" "$commit" "$version" 0 \
+    || die "engine pin or checksums do not match $1/ENGINE.built (rebuild with engine/build-engine.sh)"
 }
 
 # The node binary must report the pinned version.
@@ -154,11 +156,27 @@ check_node() { # <node binary>
   [ "$have" = "$want" ] || die "node runtime $1 reports '$have', node.pin expects $want"
 }
 
-# Downloads (or reuses from <cache>) the official Node archive for <platform>
-# (win-x64 | darwin-arm64 | darwin-x64 | linux-x64), verifies its SHA-256
-# against node.pin and prints the path of the extracted node binary.
-fetch_node() { # <platform> <cache dir>
-  local platform="$1" cache="$2" version ext name want have bin
+# Compare the optional input before running Node. Only the freshly extracted
+# runtime (or the universal binary made from both verified slices) is staged.
+stage_node() { # <fresh runtime> <cache destination> [supplied runtime]
+  local expected actual
+  [ -s "$1" ] && [ -f "$1" ] || die "missing Node runtime in pinned archive"
+  if [ -n "${3:-}" ]; then
+    [ -f "$3" ] || die "missing supplied Node runtime: $3"
+    expected="$(sha256_of "$1")" || die "cannot hash pinned Node runtime"
+    actual="$(sha256_of "$3")" || die "cannot hash supplied Node runtime"
+    [ -n "$expected" ] && [ "$expected" = "$actual" ] \
+      || die "supplied Node runtime differs from the pinned build: $3"
+  fi
+  mkdir -p "$(dirname "$2")" || die "cannot create Node cache directory"
+  [ ! -d "$2" ] || die "expected a file at $2"
+  mv -f "$1" "$2" || die "cannot stage pinned Node runtime"
+  printf '%s\n' "$2"
+}
+
+# Cache archives, but extract the runtime again on every build.
+fetch_node() ( # <platform> <cache dir> [NODE_DIR]
+  local platform="$1" cache="$2" version ext name want have bin archive work
   version="$(pin_value "$pkg_dir/node.pin" version)"
   case "$platform" in
     win-x64) ext=zip; bin="node.exe" ;;
@@ -168,31 +186,46 @@ fetch_node() { # <platform> <cache dir>
   name="node-v$version-$platform"
   want="$(pin_value "$pkg_dir/node.pin" "sha256.$platform.$ext")"
   [ -n "$want" ] || die "node.pin has no checksum for $platform.$ext"
-  mkdir -p "$cache"
-  if [ ! -f "$cache/$name.$ext" ]; then
+  mkdir -p "$cache" || die "cannot create Node cache"
+  archive="$cache/$name.$ext"
+  # The Windows release context keeps the original zip beside its node folder.
+  if [ "$platform" = win-x64 ] && [ -n "${3:-}" ] && [ -f "$3/../cache/$name.$ext" ]; then
+    archive="$3/../cache/$name.$ext"
+  fi
+  work="$(mktemp -d "$cache/.node.XXXXXXXX")" || die "cannot stage Node"
+  trap 'rm -rf "$work"' EXIT
+  if [ ! -f "$archive" ]; then
     log "downloading $name.$ext from nodejs.org" >&2
-    curl -fsSL -o "$cache/$name.$ext.part" "https://nodejs.org/dist/v$version/$name.$ext"
-    mv "$cache/$name.$ext.part" "$cache/$name.$ext"
+    curl -fsSL -o "$work/download" "https://nodejs.org/dist/v$version/$name.$ext" || die "cannot download $name.$ext"
+    mv "$work/download" "$archive" || die "cannot cache $name.$ext"
   fi
-  have="$(sha256_of "$cache/$name.$ext")"
+  have="$(sha256_of "$archive")" || die "cannot hash $name.$ext"
   [ "$have" = "$want" ] || die "$name.$ext SHA-256 $have does not match node.pin ($want)"
-  if [ ! -f "$cache/$name/$bin" ]; then
-    rm -rf "${cache:?}/$name"
-    if [ "$ext" = zip ]; then
-      # Recent Git for Windows runners omit unzip. Windows' own tar
-      # supports ZIP (the GNU tar earlier on Git Bash's PATH does not).
-      if command -v unzip >/dev/null 2>&1; then
-        (cd "$cache" && unzip -q "$name.$ext" "$name/$bin") || die "cannot extract $name/$bin"
-      else
-        (cd "$cache" && "$(cygpath -u "$WINDIR")/System32/tar.exe" -xf "$name.$ext" "$name/$bin") \
-          || die "cannot extract $name/$bin with Windows tar"
-      fi
+  if [ "$ext" = zip ]; then
+    # Recent Git for Windows runners omit unzip. Windows' own tar
+    # supports ZIP (the GNU tar earlier on Git Bash's PATH does not).
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "$archive" "$name/$bin" -d "$work" || die "cannot extract $name/$bin"
     else
-      (cd "$cache" && tar -xzf "$name.$ext" "$name/$bin")
+      "$(cygpath -u "$WINDIR")/System32/tar.exe" -xf "$archive" -C "$work" "$name/$bin" \
+        || die "cannot extract $name/$bin with Windows tar"
     fi
+  else
+    tar -xzf "$archive" -C "$work" "$name/$bin" || die "cannot extract $name/$bin"
   fi
-  printf '%s\n' "$cache/$name/$bin"
-}
+  stage_node "$work/$name/$bin" "$cache/$name/$bin" "${3:+$3/$bin}"
+)
+
+fetch_universal_node() ( # <cache dir> [NODE_DIR]
+  local arm64 x64 work version
+  arm64="$(fetch_node darwin-arm64 "$1")" || exit 1
+  x64="$(fetch_node darwin-x64 "$1")" || exit 1
+  version="$(pin_value "$pkg_dir/node.pin" version)"
+  work="$(mktemp -d "$1/.universal.XXXXXXXX")" || die "cannot stage universal Node"
+  trap 'rm -rf "$work"' EXIT
+  lipo -create -output "$work/node" "$arm64" "$x64" || die "cannot build universal Node"
+  stage_node "$work/node" "$1/node-v$version-darwin-universal/bin/node" "${2:+$2/bin/node}"
+)
 
 # Writes the generated Tauri config that turns bundling on and maps the
 # release layout (<resources>/web, node, engine). Args: <out file> <targets

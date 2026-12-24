@@ -78,6 +78,28 @@ window.api.getInfo = function () {
   return invoke("app_get_info");
 };
 
+// The website does not wait for an answer to these calls. Keep the notice
+// local to this window, without interrupting the user or displaying the URL.
+let linkNotice;
+const showLinkLimit = function () {
+  if (linkNotice || !document.body) return;
+  const notice = document.createElement("div");
+  notice.setAttribute("role", "status");
+  notice.style.cssText =
+    "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);" +
+    "max-width:calc(100vw - 32px);width:max-content;box-sizing:border-box;" +
+    "background:Canvas;color:CanvasText;border:1px solid currentColor;" +
+    "padding:12px 16px;border-radius:8px;font:16px/1.4 system-ui;" +
+    "pointer-events:none;z-index:2147483647";
+  document.body.appendChild(notice);
+  notice.textContent = "Too many links at once. Wait five seconds and try again.";
+  linkNotice = notice;
+  window.setTimeout(function () {
+    notice.remove();
+    linkNotice = undefined;
+  }, 5000);
+};
+
 const openExternal = function (url, browser) {
   if (typeof url !== "string" && !(url instanceof URL)) {
     console.warn("[6529 Desktop] openExternal needs a URL string");
@@ -85,6 +107,10 @@ const openExternal = function (url, browser) {
   }
   invoke("app_open_external", { url: String(url), browser: browser || null }).catch(
     function (e) {
+      if (e === "external-open-limit") {
+        showLinkLimit();
+        return;
+      }
       console.warn("[6529 Desktop] could not open the link:", e);
     }
   );

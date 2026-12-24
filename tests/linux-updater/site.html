@@ -34,7 +34,7 @@
       updater.onUpdateState((e, data) => send("state-change", (data || e).id));
       await api.navigationReady();
 
-      const key = "updater-test";
+      const key = "bridge-selftest";
       const marker = await window.store.get(key);
       if (marker === undefined) {
         await window.store.set(key, { origin: version, value: 6529 });

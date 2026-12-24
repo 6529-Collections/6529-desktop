@@ -20,15 +20,18 @@
   "use strict";
   if (window.top !== window.self) return;
   var loc = window.location;
+  var states = __STATES__;
   var isApp = loc.protocol === "http:" && loc.hostname === "localhost";
   var isBuiltin =
-    loc.hostname === "tauri.localhost" || (loc.protocol === "tauri:" && loc.hostname === "localhost");
+    loc.port === "" &&
+    (states.native.platform === "windows"
+      ? loc.protocol === "http:" && loc.hostname === "tauri.localhost"
+      : loc.protocol === "tauri:" && loc.hostname === "localhost");
   if (!isApp && !isBuiltin) return;
   if (Object.prototype.hasOwnProperty.call(window, "__6529DesktopWindowChrome")) return;
 
-  // Both modes' resting states, the mode the window started in, and whether
+  // The mode the window started in and whether
   // app-origin documents count as opted in without the meta (fork bundle).
-  var states = __STATES__;
   var initialMode = __INITIAL_MODE__;
   var forkShim = __FORK_SHIM__;
   // The strip's version text ("0.1.0", "0.1.0 local"), drawn before first

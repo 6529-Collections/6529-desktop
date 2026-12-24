@@ -91,6 +91,16 @@ impl<R: Runtime> Host for TauriHost<R> {
     crate::deeplink::scheme(&self.app)
   }
 
+  #[cfg(target_os = "linux")]
+  fn wallet_return_ready(&self) -> bool {
+    // The debug capture writes to a test file and never opens a browser.
+    #[cfg(debug_assertions)]
+    if test_open_file().is_some() {
+      return true;
+    }
+    crate::deeplink::wallet_return_ready(&self.app)
+  }
+
   fn open_browser(&self, url: &str) -> Result<(), String> {
     // Debug builds only: an end-to-end test may take the URL instead of a
     // browser tab (`DESKTOP_WALLET_OPEN_FILE`; compiled out of release).
@@ -311,11 +321,16 @@ pub fn wallet_request_cancel<R: Runtime>(
 
 /// `window.desktopWallet.reopen()`: true when a request was pending.
 #[tauri::command]
-pub fn wallet_request_reopen<R: Runtime>(
+pub async fn wallet_request_reopen<R: Runtime>(
   app: AppHandle<R>,
   webview: Webview<R>,
 ) -> Result<bool, String> {
-  Ok(require(&app, &webview)?.reopen())
+  let f = require(&app, &webview)?;
+  Ok(
+    tauri::async_runtime::spawn_blocking(move || f.reopen())
+      .await
+      .unwrap_or(false),
+  )
 }
 
 /// `window.desktopWallet.status()`.

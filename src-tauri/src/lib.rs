@@ -19,7 +19,7 @@ use tauri::{Manager, RunEvent};
 #[cfg(feature = "auto-install")]
 struct Restored;
 
-/// Debug builds only: `DESKTOP_INSTANCE=<name>` runs a private instance. The
+/// Development debug builds: `DESKTOP_INSTANCE=<name>` runs a private instance. The
 /// name is appended to the bundle identifier, so the app data dir (store,
 /// remembered port, profiles), the log dir, the WebView2 profile and the
 /// single-instance lock are all separate from other dev instances. Test
@@ -149,7 +149,9 @@ pub fn run() {
   linux_webkit_env();
   web_server::mark_process_start();
   let mut context = tauri::generate_context!();
-  if cfg!(debug_assertions) {
+  // Decide from the original bundle identifier before adding an instance name.
+  let launch = web_server::Launch::read(&context.config().identifier);
+  if launch.development {
     if let Ok(name) = std::env::var(ENV_INSTANCE) {
       match instance_identifier(&context.config().identifier, &name) {
         Some(id) => context.config_mut().identifier = id,
@@ -158,6 +160,7 @@ pub fn run() {
     }
   }
   let builder = tauri::Builder::default()
+    .manage(launch)
     // deeplinks: single instance must be the first plugin.
     .plugin(deeplink::single_instance_plugin(
       &context.config().identifier,
@@ -190,7 +193,6 @@ pub fn run() {
       bridge::auth::native_auth_session_login,
       bridge::auth::native_auth_session_refresh,
       bridge::auth::native_auth_connection_share,
-      bridge::auth::native_auth_legacy_desktop_connection_share,
       bridge::auth::native_auth_redeem_connection_share,
       bridge::auth::native_auth_session_logout,
       // bridge-misc

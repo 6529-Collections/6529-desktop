@@ -14,6 +14,7 @@
 // the tests. Without DESKTOP_TEST_WEB_DIST the integration tests are skipped.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -49,6 +50,17 @@ test("redirects to the website's origin become local paths", () => {
   assert.equal(localizeLocation(undefined, SITE), null);
 });
 
+test("localized redirects require a single leading slash after parsing", () => {
+  const { localizeLocation } = server;
+  assert.equal(localizeLocation("https://6529.io//waves", SITE), null);
+  assert.equal(localizeLocation("https://www.6529.io/\\waves", SITE), null);
+  assert.equal(localizeLocation("https://6529.io/waves/..//today", SITE), null);
+  assert.equal(
+    localizeLocation("https://6529.io/waves//today?tab=1#top", SITE),
+    "/waves//today?tab=1#top",
+  );
+});
+
 test("site origins come from BASE_ENDPOINT with a www twin", () => {
   const { siteOrigins } = server;
   // No config in this folder: the default.
@@ -80,6 +92,9 @@ test("writeHead rewrites the Location of redirects only", () => {
   assert.equal(fake(302, "https://github.com/").location, "https://github.com/");
   const viaArg = fake(307, undefined, { Location: "https://6529.io/z", "X-A": "1" });
   assert.deepEqual(viaArg.rest[0], { Location: "/z", "X-A": "1" });
+  const unchanged = "https://6529.io//waves";
+  assert.equal(fake(302, unchanged).location, unchanged);
+  assert.equal(fake(307, undefined, { Location: unchanged }).rest[0].Location, unchanged);
 });
 
 test("favicon: served from the first icon file present, before Next", () => {
@@ -195,6 +210,41 @@ test("CSP: writeHead applies the IPC origins however the header was set", () => 
   assert.equal(none.sent.csp, undefined);
 });
 
+function frontRequest(url, hosts) {
+  return {
+    method: "GET",
+    url,
+    headers: {},
+    headersDistinct: { host: hosts },
+    socket: { localPort: 43127 },
+  };
+}
+
+test("front requires one loopback Host on the listening port before serving any route", () => {
+  const front = server.frontListener(() => assert.fail("unexpected call to Next"), {
+    origins: SITE,
+    favicon: null,
+    keepCsp: true,
+  });
+  for (const hosts of [
+    undefined,
+    ["localhost"],
+    ["localhost:6529"],
+    ["example.org:43127"],
+    ["localhost:43127", "localhost:43127"],
+  ]) {
+    for (const url of ["/", "/favicon.ico"]) {
+      const res = {
+        writeHead(code) { this.code = code; },
+        end() { this.ended = true; },
+      };
+      front(frontRequest(url, hosts), res);
+      assert.equal(res.code, 400);
+      assert.equal(res.ended, true);
+    }
+  }
+});
+
 test("front: favicon first, then redirects and CSP on Next's response", () => {
   const { frontListener } = server;
   const calls = [];
@@ -221,27 +271,152 @@ test("front: favicon first, then redirects and CSP on Next's response", () => {
   const icon = { body: Buffer.from([1]), type: "image/png", file: "favicon.png" };
   const front = frontListener(next, { origins: SITE, favicon: icon, keepCsp: false });
   const fav = make();
-  front({ method: "GET", url: "/favicon.ico" }, fav);
+  front(frontRequest("/favicon.ico", ["Localhost:43127"]), fav);
   assert.equal(fav.code, 200);
   assert.deepEqual(calls, [], "the favicon never reaches Next");
   const res = make();
-  front({ method: "GET", url: "/about/release-notes" }, res);
+  front(frontRequest("/about/release-notes", ["127.0.0.1:43127"]), res);
   assert.equal(res.headers.get("location"), "/waves/x");
   assert.match(res.headers.get("content-security-policy"), /ipc:\/\/localhost/);
   const kept = make();
   frontListener(next, { origins: SITE, favicon: icon, keepCsp: true })(
-    { method: "GET", url: "/x" },
+    frontRequest("/x", ["[::1]:43127"]),
     kept,
   );
   assert.equal(kept.headers.get("content-security-policy"), "connect-src 'self'");
   assert.equal(kept.headers.get("location"), "/waves/x", "redirects still local with DESKTOP_KEEP_CSP");
 });
 
-test("CSP: only the fork bundle's policy is rewritten", () => {
+const desktopCsp = require("./desktop-csp.cjs");
+const sitePolicy = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.example; " +
+  "connect-src 'self' https: wss: http://ipc.localhost ipc://localhost; img-src https:;";
+const samplePolicy = {
+  site: sitePolicy,
+  startup: [],
+  routes: {},
+  connect: ["'self'", ...server.TAURI_IPC_SOURCES],
+};
+
+function assembledPolicy(t) {
+  const root = mkdtempSync(path.join(tmpdir(), "desktop-policy-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ["about", "index", "_not-found"]) writeFileSync(path.join(root, name + ".html"), name);
+  const script = (value, id = "") => ({
+    tagName: "script", attrs: [{ name: "id", value: id }], childNodes: [{ value }],
+  });
+  const header = [
+    script("window.__6529LegacyBrowser=true;"),
+    script("void class{static{window.__6529LegacyBrowser=false}};"),
+    script("(function(){try{if(window.__6529LegacyBrowser!==true)return;}catch(e){}})();"),
+    script("native()", "native-startup-bootstrap"),
+    script("small()", "small-web-startup-bootstrap"),
+    script("sidebar()", "sidebar-startup-bootstrap"),
+    script('startup("6529:version-reload")'),
+  ];
+  const runtimeScript = script('(globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push(' +
+    '{"otherChunks":["static/chunks/runtime.js"],"runtimeModuleIds":[1]});', "_R_");
+  const parse = (name) => ({ childNodes: [
+    { tagName: "head", childNodes: header },
+    { tagName: "body", childNodes: [
+      script("(self.__next_f=self.__next_f||[]).push([0])"),
+      script('self.__next_f.push([1,"' + name + '"])'),
+      runtimeScript,
+      script("requestAnimationFrame(function(){$RT=performance.now()});"),
+      script("article()"),
+    ] },
+  ] });
+  const runtime = { API_ENDPOINT: "https://api.example/path", WS_ENDPOINT: "wss://socket.example" };
+  const profile = desktopCsp.buildProfile(root, parse, runtime, sitePolicy);
+  assert.throws(() => desktopCsp.buildProfile(root, parse, { WS_ENDPOINT: "ws://socket.example" }, sitePolicy), /origin/);
+  const original = runtimeScript.childNodes[0].value;
+  runtimeScript.childNodes[0].value = "article()";
+  assert.throws(() => desktopCsp.buildProfile(root, parse, runtime, sitePolicy), /website runtime/);
+  runtimeScript.childNodes[0].value = original;
+  const changed = (name) => {
+    const page = parse(name);
+    if (name === "index") page.childNodes[1].childNodes[2] = script(original.replace("runtime.js", "other.js"), "_R_");
+    return page;
+  };
+  assert.throws(() => desktopCsp.buildProfile(root, changed, runtime, sitePolicy), /Inconsistent website runtime/);
+  const unknownHelper = (name) => {
+    const page = parse(name);
+    page.childNodes[1].childNodes.push(script("$RB=[];other()"));
+    return page;
+  };
+  assert.throws(() => desktopCsp.buildProfile(root, unknownHelper, runtime, sitePolicy), /website streaming helpers/);
+  header.pop();
+  assert.throws(() => desktopCsp.buildProfile(root, parse, runtime, sitePolicy), /startup scripts/);
+  return JSON.parse(JSON.stringify(profile));
+}
+
+test("standalone CSP uses seven startup hashes and each page's own static data", (t) => {
+  const profile = assembledPolicy(t);
+  assert.equal(profile.startup.length, 7);
+  assert.equal(profile.routes["/about"].length, 4);
+  const article = createHash("sha256").update("article()").digest("base64");
+  assert.ok(!profile.routes["/about"].includes("'sha256-" + article + "'"));
+  const digest = createHash("sha256").update('self.__next_f.push([1,"about"])').digest("base64");
+  assert.equal(profile.routes["/about"][1], "'sha256-" + digest + "'");
+  const request = { url: "/about/?from=site", headers: {} };
+  const policy = desktopCsp.forRequest(request, profile)(sitePolicy, 200);
+  assert.match(policy, /^script-src 'self' 'nonce-/);
+  assert.match(policy, /script-src-attr 'none'/);
+  assert.ok(policy.includes(request.headers["content-security-policy"]));
+  for (const token of [...profile.startup, ...profile.routes["/about"]]) {
+    assert.match(token, /^'sha256-[A-Za-z0-9+/]{43}='$/);
+    assert.ok(policy.includes(token));
+  }
+  assert.ok(!policy.includes(profile.routes["/"][1]));
+  assert.doesNotMatch(policy, /unsafe-inline|static\.example/);
+  assert.match(policy, /'wasm-unsafe-eval'/);
+  assert.match(policy, /img-src https:/);
+  for (const allowed of ["https://api.example", "wss://socket.example", "https://rpc.walletconnect.org",
+    "wss://relay.walletconnect.org", ...server.TAURI_IPC_SOURCES]) {
+    assert.ok(connectSrc(policy).includes(allowed));
+  }
+  for (const broad of ["https:", "wss:", "*"]) assert.ok(!connectSrc(policy).includes(broad));
+  const missing = desktopCsp.forRequest({ url: "/missing", headers: {} }, profile)(sitePolicy, 404);
+  assert.ok(missing.includes(profile.routes["/_not-found"][1]));
+});
+
+test("standalone CSP pairs a fresh nonce with Next and keeps stricter route directives", () => {
+  const req = { url: "/waves", headers: {} };
+  const first = desktopCsp.forRequest(req, samplePolicy);
+  const firstHeader = req.headers["content-security-policy"];
+  assert.ok(first(sitePolicy, 200).includes(firstHeader));
+  const second = desktopCsp.forRequest(req, samplePolicy);
+  assert.notEqual(req.headers["content-security-policy"], firstHeader);
+  assert.ok(second(undefined, 200).includes(req.headers["content-security-policy"]));
+  const stricter = "default-src 'none'; sandbox";
+  assert.deepEqual(second(stricter, 200), [stricter, second(undefined, 200)]);
+});
+
+test("standalone CSP reaches both writeHead forms, including repeated headers", () => {
+  const run = (headers) => {
+    const req = frontRequest("/", ["localhost:43127"]);
+    const res = {
+      getHeader() {},
+      writeHead(status, sent) { return sent; },
+    };
+    const listener = server.frontListener((_, response) => response.writeHead(200, headers), {
+      origins: SITE, keepCsp: true, desktopPolicy: (request) => desktopCsp.forRequest(request, samplePolicy),
+    });
+    return listener(req, res);
+  };
+  const name = "Content-Security-Policy";
+  assert.match(run({ [name]: sitePolicy })[name], /^script-src 'self' 'nonce-/);
+  const raw = run([name, sitePolicy, name, "sandbox", "Other", "ok"]);
+  assert.match(raw[1], /^script-src 'self' 'nonce-/);
+  assert.equal(raw[3], "sandbox");
+  assert.match(raw[5], /^script-src 'self' 'nonce-/);
+  assert.deepEqual(raw.slice(-2), ["Other", "ok"]);
+});
+
+test("CSP: only the fork bundle needs the IPC compatibility rewrite", () => {
   const { rewritesCsp } = server;
   assert.equal(rewritesCsp("fork", {}), true);
   assert.equal(rewritesCsp("fork", { DESKTOP_KEEP_CSP: "1" }), false);
-  // The website bundle is built with the IPC origins in its own policy.
+  // The standalone policy sets the IPC sources directly.
   assert.equal(rewritesCsp("standalone", {}), false);
   assert.equal(rewritesCsp("standalone", { DESKTOP_KEEP_CSP: "1" }), false);
   assert.equal(rewritesCsp(null, {}), false);
@@ -378,6 +553,7 @@ function nextAdapter(dir, layout) {
   if (layout === "standalone") {
     mkdirSync(path.join(dir, ".next"));
     writeFileSync(path.join(dir, ".next", "required-server-files.json"), '{"config":{}}');
+    writeFileSync(path.join(dir, "desktop-csp.json"), JSON.stringify(samplePolicy));
     const lib = path.join(next, "dist", "server", "lib");
     mkdirSync(lib, { recursive: true });
     writeFileSync(path.join(lib, "start-server.js"), `
@@ -455,6 +631,7 @@ for (const layout of ["standalone", "fork", "fake"]) {
       });
       if (layout === "fake") assert.match(await res.text(), /6529 Desktop fake web/);
       else assert.equal(await res.text(), `${i + 1} /hello`);
+      if (layout === "standalone") assert.match(res.headers.get("content-security-policy"), /script-src 'self' 'nonce-/);
     }
     child.stdin.end();
     assert.equal((await closed)[0], 0, log.text);
@@ -572,7 +749,7 @@ for (const webDist of webDists) {
     assert.match(svg.headers.get("content-type") || "", /svg/);
   });
 
-  test(`${name}: CSP connect-src allows Tauri IPC (${layout === "standalone" ? "built into the website's policy, served unchanged" : "added by server.js; DESKTOP_KEEP_CSP=1 keeps the built policy"})`, { timeout: 180_000 }, async (t) => {
+  test(`${name}: CSP connect-src allows Tauri IPC (${layout === "standalone" ? "Desktop policy" : "added by server.js; DESKTOP_KEEP_CSP=1 keeps the built policy"})`, { timeout: 180_000 }, async (t) => {
     const origin = await startServer(t, webDist);
     const home = await fetch(`${origin}/`);
     const homeCsp = home.headers.get("content-security-policy");
@@ -589,9 +766,12 @@ for (const webDist of webDists) {
     const keptCsp = (await fetch(`${kept}/`)).headers.get("content-security-policy");
     assert.ok(keptCsp);
     if (layout === "standalone") {
-      // The website's own policy (DESKTOP_APP_BUILD=true): nothing to add,
-      // and the server leaves it exactly as built.
-      assert.equal(keptCsp, homeCsp, "the same policy with or without DESKTOP_KEEP_CSP");
+      const withoutNonce = (policy) => policy.replace(/'nonce-[^']+'/g, "'nonce'");
+      assert.equal(withoutNonce(keptCsp), withoutNonce(homeCsp), "DESKTOP_KEEP_CSP only affects the fork");
+      assert.notEqual(keptCsp, homeCsp);
+      assert.match(homeCsp, /script-src 'self' 'nonce-[^']+' 'sha256-/);
+      assert.doesNotMatch(homeCsp, /script-src [^;]*('unsafe-inline'|https:)/);
+      assert.ok(!connectSrc(homeCsp).some((source) => ["https:", "wss:", "*"].includes(source)));
       assert.equal(server.withTauriIpc(homeCsp), homeCsp, "already complete");
     } else {
       assert.ok(!connectSrc(keptCsp).includes("ipc://localhost"), "policy as built");
@@ -640,6 +820,32 @@ for (const webDist of webDists) {
 }
 
 for (const webDist of webDists.filter((dir) => server.bundleLayout(dir) === "standalone")) {
+  test("standalone pages authorize the inline data Next sends for hydration", { timeout: 180_000 }, async (t) => {
+    const origin = await startServer(t, webDist);
+    const prerendered = ["/about", "/browser-connector", "/network", "/capital"];
+    for (const route of [...prerendered, "/waves/05b14183-e153-4e47-bc66-42a0f49102d4"]) {
+      const response = await fetch(origin + route, { redirect: "manual" });
+      assert.equal(response.status, 200);
+      const policy = response.headers.get("content-security-policy");
+      const html = await response.text();
+      let checked = 0;
+      let bootstrapped = false;
+      for (const [, attrs, content] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+        const bootstrap = /\bid="_R_"/.test(attrs);
+        const streamed = content.startsWith("requestAnimationFrame(function(){$RT=") || content.startsWith("$RB=[];");
+        if (!bootstrap && !streamed && !content.includes("self.__next_f.push(")) continue;
+        bootstrapped ||= bootstrap;
+        const nonce = /\bnonce="([^"]+)"/.exec(attrs)?.[1];
+        const digest = createHash("sha256").update(content.replace(/\r\n?/g, "\n")).digest("base64");
+        if (prerendered.includes(route)) assert.ok(policy.includes("'sha256-" + digest + "'"));
+        else assert.ok(nonce && policy.includes("'nonce-" + nonce + "'"));
+        checked++;
+      }
+      if (prerendered.includes(route)) assert.ok(bootstrapped, "expected the website runtime on " + route);
+      assert.ok(checked > 0, "expected Next hydration data on " + route);
+    }
+  });
+
   test(`bundle (standalone, ${path.basename(webDist)}): regenerated pages stay in memory, not under .next/server/route-cache`, { timeout: 180_000 }, async (t) => {
     const routeCache = path.join(webDist, ".next", "server", "route-cache");
     rmSync(routeCache, { recursive: true, force: true });

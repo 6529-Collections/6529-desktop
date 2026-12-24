@@ -604,7 +604,7 @@ if (skippedEnv.length > 0) {
 
 // The site-wide CSP must allow Tauri's IPC origins: the website adds them
 // only when built with DESKTOP_APP_BUILD=true (config/securityHeaders.ts),
-// and server.js serves the website's policy unchanged. Without them every
+// and Desktop keeps those origins in its local policy. Without them every
 // bridge call logs CSP violations and falls back to postMessage.
 const DESKTOP_IPC_CSP_SOURCES = ["http://ipc.localhost", "ipc://localhost"];
 const siteCsp = (() => {
@@ -629,6 +629,19 @@ if (!siteCsp) fail("routes-manifest.json has no site-wide (/:path*) Content-Secu
     fail(`the site CSP's connect-src lacks ${missing.join(" ")}: build the website with DESKTOP_APP_BUILD=true`);
   }
 }
+
+// Compute hashes before the bundle digest so the profile travels with the
+// exact web build. Only the assembly step needs the website's HTML parser.
+const requireFromSite = require("node:module").createRequire(path.join(webSrc, "package.json"));
+const { buildProfile } = require("./desktop-csp.cjs");
+const desktopCsp = buildProfile(
+  path.join(outDir, ".next", "server", "app"),
+  requireFromSite("parse5").parse,
+  runtime,
+  siteCsp,
+);
+fs.writeFileSync(path.join(outDir, "desktop-csp.json"), JSON.stringify(desktopCsp) + "\n");
+fs.copyFileSync(path.join(webDir, "desktop-csp.cjs"), path.join(outDir, "desktop-csp.cjs"));
 
 // 5. The host-facing pieces: server.js, the native-auth endpoint file the
 //    host reads (src-tauri/src/bridge/auth/api.rs), and build provenance.

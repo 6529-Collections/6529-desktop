@@ -7,14 +7,12 @@
 </head>
 <body>
 <h1>Deep-link probe</h1>
-<p>Records everything the page can receive about deep links while it is open: every host
-event a page may subscribe to that carries links (including the deep-link plugin's
-<code>deep-link://new-url</code> broadcast), and the bridge callbacks
-(<code>window.api.onWalletConnection</code>, <code>onNavigate</code>). After
-<code>?ms=</code> milliseconds (default 45000) it writes the record into
-<code>#selftest-result</code>, which the host copies into its log when started with
-<code>DESKTOP_SELFTEST_PAGE=/deeplink-probe.html</code> (WKWebView has no DevTools port).
-Used by the wallet-forwarding macOS check: a <code>wallet</code> return link must never appear here.</p>
+<p>The probe lists the host events and bridge callbacks it receives. It hides
+payloads and error details. After <code>?ms=</code> milliseconds (default 45000),
+it writes the result to <code>#selftest-result</code>. The host copies that result
+into its log when started with <code>DESKTOP_SELFTEST_PAGE=/deeplink-probe.html</code>.</p>
+<p>For the macOS wallet check, send only the test <code>wallet</code> return link.
+Check for listener errors first. The page should receive no events or callbacks.</p>
 <pre id="log"></pre>
 <p id="selftest-result" hidden></p>
 <script>
@@ -23,11 +21,9 @@ Used by the wallet-forwarding macOS check: a <code>wallet</code> return link mus
   const received = [];
   const errors = [];
   const out = document.getElementById("log");
-  const record = (channel, payload) => {
-    let text;
-    try { text = JSON.stringify(payload); } catch { text = String(payload); }
-    received.push({ channel, payload: text && text.length > 300 ? text.slice(0, 300) + "..." : text });
-    out.textContent += channel + " " + text + "\n";
+  const record = (channel) => {
+    received.push({ channel, payload: "[redacted]" });
+    out.textContent += channel + "\n";
   };
   // Every event name a page could listen to for links. Tauri events have no
   // wildcard, so this is the list the host and its plugins use.
@@ -42,20 +38,20 @@ Used by the wallet-forwarding macOS check: a <code>wallet</code> return link mus
   const internals = window.__TAURI_INTERNALS__;
   for (const event of EVENTS) {
     try {
-      const handler = internals.transformCallback((e) => record("event:" + event, e && e.payload));
+      const handler = internals.transformCallback(() => record("event:" + event));
       internals
         .invoke("plugin:event|listen", { event, target: { kind: "Any" }, handler })
-        .catch((e) => errors.push("listen " + event + ": " + String(e)));
-    } catch (e) {
-      errors.push("listen " + event + ": " + String(e));
+        .catch(() => errors.push("listen failed for " + event));
+    } catch {
+      errors.push("listen failed for " + event);
     }
   }
   try {
-    window.api.onWalletConnection((_e, data) => record("api.onWalletConnection", data));
-    window.api.onNavigate((_e, path) => record("api.onNavigate", path));
-    window.api.navigationReady().catch((e) => errors.push("navigationReady: " + String(e)));
-  } catch (e) {
-    errors.push("bridge: " + String(e));
+    window.api.onWalletConnection(() => record("api.onWalletConnection"));
+    window.api.onNavigate(() => record("api.onNavigate"));
+    window.api.navigationReady().catch(() => errors.push("navigationReady failed"));
+  } catch {
+    errors.push("bridge setup failed");
   }
   const ms = Number(new URLSearchParams(location.search).get("ms") || "45000");
   setTimeout(() => {

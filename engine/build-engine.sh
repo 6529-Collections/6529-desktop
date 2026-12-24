@@ -15,7 +15,7 @@
 # ENGINE_TARGET_DIR  Cargo target dir. Default: $ENGINE_OUT/target.
 # ENGINE_REUSE_DIR   optional. A directory with c6529 and client-signer from an
 #                    earlier run of this script; reused (copied) when its
-#                    ENGINE.built names the pinned commit, instead of building.
+#                    ENGINE.built matches the pin and both binary checksums.
 # ENGINE_CARGO_WRAPPER  optional command prefix for cargo, e.g. a build lock helper
 #                    ("<lock> --lane x --").
 # CARGO_BUILD_JOBS   passed through to cargo.
@@ -32,9 +32,8 @@
 # exported tree has no .git directory, and the engine never calls git.
 #
 # The result: $ENGINE_OUT/c6529[.exe], $ENGINE_OUT/client-signer[.exe] and
-# $ENGINE_OUT/ENGINE.built ("commit=<sha>" and "version=<v>"). A second run with
-# the same pin and output reuses that build. The engine source is never vendored
-# into this repository.
+# $ENGINE_OUT/ENGINE.built (commit, version, optional architectures and each
+# binary's SHA-256). Rebuild once for older stamps that lack checksums.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -66,16 +65,15 @@ case "$universal" in
   1) [ "$(uname -s)" = Darwin ] || { echo "ENGINE_UNIVERSAL=1 builds on macOS only" >&2; exit 2; } ;;
   *) echo "ENGINE_UNIVERSAL must be 0 or 1" >&2; exit 2 ;;
 esac
-archs_line="archs=arm64 x86_64"
+. "$here/stamp.sh"
 
 stamp_matches() { # <dir>
-  [ -f "$1/ENGINE.built" ] && grep -qx "commit=$commit" "$1/ENGINE.built" \
-    && [ -x "$1/${bins[0]}" ] && [ -x "$1/${bins[1]}" ] \
-    && { [ "$universal" = 0 ] || grep -qx "$archs_line" "$1/ENGINE.built"; }
+  engine_stamp_matches "$1" "$exe" "$commit" "$version" "$universal"
 }
 write_stamp() {
-  printf 'commit=%s\nversion=%s\n' "$commit" "$version" > "$out/ENGINE.built"
-  if [ "$universal" = 1 ]; then printf '%s\n' "$archs_line" >> "$out/ENGINE.built"; fi
+  local stamp
+  stamp="$(engine_stamp "$out" "$exe" "$commit" "$version" "$universal")"
+  printf '%s\n' "$stamp" > "$out/ENGINE.built"
 }
 
 mkdir -p "$out"
@@ -85,7 +83,8 @@ if stamp_matches "$out"; then
 fi
 if [ -n "${ENGINE_REUSE_DIR:-}" ] && stamp_matches "$ENGINE_REUSE_DIR"; then
   for b in "${bins[@]}"; do cp -f "$ENGINE_REUSE_DIR/$b" "$out/$b"; done
-  write_stamp
+  cp -f "$ENGINE_REUSE_DIR/ENGINE.built" "$out/ENGINE.built"
+  stamp_matches "$out" || { echo "copied engine failed verification" >&2; exit 1; }
   echo "engine $commit reused from $ENGINE_REUSE_DIR"
   exit 0
 fi

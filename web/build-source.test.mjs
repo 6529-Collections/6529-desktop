@@ -85,6 +85,23 @@ test("the release rejects missing wallet fixtures and another website checkout",
   assert.throws(() => source.checkFixtures(root), /website-network/);
 });
 
+test("packaging needs the current Desktop server, policy module and assembled profile", (t) => {
+  const root = sandbox(t);
+  for (const file of ["server.js", "desktop-csp.cjs"]) {
+    fs.copyFileSync(new URL("./" + file, import.meta.url), path.join(root, file));
+  }
+  const file = path.join(root, "desktop-csp.json");
+  assert.throws(() => source.checkDesktopPolicy(root), /desktop-csp.json/);
+  fs.writeFileSync(file, "{}");
+  assert.throws(() => source.checkDesktopPolicy(root), /script policy/);
+  fs.writeFileSync(file, JSON.stringify({
+    startup: Array(7).fill("hash"), routes: { "/about": ["data"] }, connect: ["'self'"], site: "script-src 'self'",
+  }));
+  source.checkDesktopPolicy(root);
+  fs.writeFileSync(path.join(root, "server.js"), "previous server");
+  assert.throws(() => source.checkDesktopPolicy(root), /Reassemble/);
+});
+
 test("the zip contents must match the recorded digest before platform changes", (t) => {
   const root = sandbox(t);
   const pin = JSON.parse(fs.readFileSync(new URL("./SOURCE.json", import.meta.url)));

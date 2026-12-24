@@ -14,9 +14,9 @@
 #                 e.g. WEB_DIST=<repo>/web-dist-main) or auto
 #   ENGINE_OUT    engine/build-engine.sh output built on Linux x86_64 (c6529,
 #                 client-signer, ENGINE.built at engine/ENGINE.pin) [<repo>/target/engine]
-#   NODE_DIR      optional: an extracted official node-v<ver>-linux-x64 folder
-#                 to take bin/node from. Default: download the tarball from
-#                 nodejs.org into $DIST_DIR/cache, verified against node.pin.
+#   NODE_DIR      optional: bin/node must match the pinned linux-x64 tarball.
+#                 The build verifies the archive in $DIST_DIR/cache,
+#                 downloading it from nodejs.org if missing.
 #   DIST_DIR      where artifacts go                             [<repo>/target/dist]
 #   CARGO_TARGET_DIR  Cargo target dir                           [<repo>/target]
 #
@@ -98,12 +98,7 @@ log "web bundle layout: $(web_layout "$web")"
 [ $production -eq 0 ] || check_network_pin "$web" "$repo_root"
 [ $production -eq 0 ] || check_release_source "$web" original
 check_engine "$engine" ""
-if [ -n "${NODE_DIR:-}" ]; then
-  node_bin="$NODE_DIR/bin/node"
-  log "node: $node_bin (from NODE_DIR; archive checksum not re-checked)"
-else
-  node_bin="$(fetch_node linux-x64 "$dist/cache")"
-fi
+node_bin="$(fetch_node linux-x64 "$dist/cache" "${NODE_DIR:-}")"
 check_node "$node_bin"
 for bin in "$node_bin" "$engine/c6529" "$engine/client-signer"; do
   file -L "$bin" | grep -q 'ELF 64-bit.*x86-64' || die "$bin is not a Linux x86-64 binary"

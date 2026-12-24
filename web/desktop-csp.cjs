@@ -1,0 +1,157 @@
+"use strict";
+
+const { createHash, randomBytes } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const hash = (text) => "'sha256-" + createHash("sha256").update(text).digest("base64") + "'";
+
+// The seven startup scripts in the pinned website's app/layout.tsx run before
+// hydration. Read them once from the trusted, prerendered About page.
+function startupScripts(head) {
+  const ids = ["", "", "", "native-startup-bootstrap", "small-web-startup-bootstrap", "sidebar-startup-bootstrap", ""];
+  if (head.length !== ids.length || head.some(({ id }, i) => id !== ids[i]) ||
+      head[0].text !== "window.__6529LegacyBrowser=true;" ||
+      head[1].text !== "void class{static{window.__6529LegacyBrowser=false}};" ||
+      !head[2].text.startsWith("(function(){try{if(window.__6529LegacyBrowser!==true)return;") ||
+      !head[6].text.includes('"6529:version-reload"')) {
+    throw new Error("Review the Desktop startup scripts after the website layout change");
+  }
+  return head.map(({ text }) => hash(text));
+}
+
+// Only allow Next's static bootstrap and serialized data pushes. Other
+// scripts in an article or a compatibility page are outside this list.
+function isFlightData(text) {
+  const first = "(self.__next_f=self.__next_f||[]).push([0])";
+  let source = text.trim().replace(/;$/, "");
+  if (source === first) return true;
+  if (source.startsWith(first + ";")) source = source.slice(first.length + 1);
+  const prefix = "self.__next_f.push(";
+  if (!source.startsWith(prefix) || !source.endsWith(")")) return false;
+  try {
+    const data = JSON.parse(source.slice(prefix.length, -1));
+    return Array.isArray(data) && [0, 1, 2, 3].includes(data[0]);
+  } catch {
+    return false;
+  }
+}
+
+// Turbopack's bootstrap names change with the website build. Accept the
+// single, fixed shape emitted for every prerendered route in that build.
+function runtimeHash(text) {
+  const prefix = '(globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push(';
+  const error = new Error("Review the website runtime before Desktop assembly");
+  if (!text.startsWith(prefix) || !text.endsWith(");")) throw error;
+  const payload = JSON.parse(text.slice(prefix.length, -2));
+  const { otherChunks, runtimeModuleIds } = payload;
+  if (!Array.isArray(otherChunks) || !otherChunks.length ||
+      !otherChunks.every((name) => typeof name === "string" && /^static\/chunks\/[\w-]+\.js$/.test(name)) ||
+      !Array.isArray(runtimeModuleIds) || runtimeModuleIds.length !== 1 ||
+      !Number.isSafeInteger(runtimeModuleIds[0]) || runtimeModuleIds[0] < 0 ||
+      prefix + JSON.stringify({ otherChunks, runtimeModuleIds }) + ");" !== text) throw error;
+  return hash(text);
+}
+
+// React's timing and streaming helpers in this release. Check the exact
+// source at assembly and include a hash only on pages that use that helper.
+const streamHelpers = new Set([
+  "'sha256-7mu4H06fwDCjmnxxr/xNHyuQC6pLTHr4M2E4jXw5WZs='",
+  "'sha256-QAlSewaQLi/NPCznjAZSyvQ72heD0VdxmNDDkZeCxgc='",
+]);
+
+function scripts(document) {
+  const head = [];
+  const flight = new Set();
+  let runtime;
+  function visit(node, inHead) {
+    if (node.tagName === "script") {
+      const attrs = Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]));
+      if (Object.hasOwn(attrs, "src") || attrs.type) return;
+      const text = node.childNodes.map((child) => child.value).join("");
+      if (attrs.id === "_R_") {
+        if (runtime) throw new Error("Duplicate website runtime");
+        runtime = runtimeHash(text);
+      } else if (text.startsWith("requestAnimationFrame(function(){$RT=") || text.startsWith("$RB=[];")) {
+        const digest = hash(text);
+        if (!streamHelpers.has(digest)) throw new Error("Review the website streaming helpers");
+        flight.add(digest);
+      } else if (isFlightData(text)) flight.add(hash(text));
+      else if (inHead && text) head.push({ id: attrs.id || "", text });
+      return;
+    }
+    for (const child of node.childNodes || []) visit(child, inHead || node.tagName === "head");
+  }
+  visit(document, false);
+  return { head, runtime, flight: [...flight] };
+}
+
+function connectionSources(runtime) {
+  const sources = new Set([
+    "'self'", "blob:", "http://ipc.localhost", "ipc://localhost",
+    "https://d3lqz0a4bldqgf.cloudfront.net", "https://rpc.walletconnect.com",
+    "https://rpc.walletconnect.org", "wss://relay.walletconnect.org",
+    "wss://relay.walletconnect.com", "https://cloudflare-eth.com",
+  ]);
+  for (const name of [
+    "API_ENDPOINT", "BASE_ENDPOINT", "WS_ENDPOINT", "ALLOWLIST_API_ENDPOINT",
+    "NEXT_PUBLIC_CHAIN_GATEWAY_URL", "MEDIA_RESOLVER_ENDPOINT", "IPFS_GATEWAY_ENDPOINT",
+    "NEXT_PUBLIC_CLOUDFRONT_DOMAIN", "ANNOUNCED_VERSION_ENDPOINT",
+  ]) {
+    if (!runtime[name]) continue;
+    const url = new URL(runtime[name]);
+    if (url.protocol !== (name === "WS_ENDPOINT" ? "wss:" : "https:") ||
+        url.username || url.password || url.hostname.includes("*")) {
+      throw new Error("Invalid Desktop connection origin for " + name);
+    }
+    sources.add(url.origin);
+  }
+  return [...sources];
+}
+
+// Assembly only. The website provides parse5. No script text from a live
+// response, request or public upload enters the manifest.
+function buildProfile(appDir, parse, runtime, site) {
+  const routes = Object.create(null);
+  let startup;
+  let bootstrap;
+  for (const file of fs.readdirSync(appDir, { recursive: true })) {
+    if (!file.endsWith(".html")) continue;
+    const route = "/" + file.slice(0, -5).split(path.sep).join("/");
+    const page = scripts(parse(fs.readFileSync(path.join(appDir, file), "utf8")));
+    if (route === "/about") startup = startupScripts(page.head);
+    if (page.flight.length) {
+      bootstrap ??= page.runtime;
+      if (!page.runtime || bootstrap !== page.runtime) throw new Error("Inconsistent website runtime");
+      routes[route === "/index" ? "/" : route] = [...page.flight, page.runtime];
+    }
+  }
+  if (!startup || !routes["/about"]) throw new Error("Missing Desktop startup or prerendered page data");
+  if (!/(?:^|;)\s*script-src\s/i.test(site) || /(?:^|;)\s*script-src-(?:elem|attr)\s/i.test(site)) {
+    throw new Error("Review the website script directives before Desktop assembly");
+  }
+  return { site, startup, routes, connect: connectionSources(runtime) };
+}
+
+function forRequest(req, profile) {
+  const nonce = "'nonce-" + randomBytes(18).toString("base64") + "'";
+  // Next reads this request header when it generates dynamic framework scripts.
+  req.headers["content-security-policy"] = "script-src 'self' " + nonce;
+  const route = req.url.split("?", 1)[0].replace(/\/$/, "") || "/";
+  return (value, status) => {
+    const page = status === 404 ? "/_not-found" : status >= 500 ? "/_global-error" : route;
+    const hashes = Object.hasOwn(profile.routes, page) ? profile.routes[page] : [];
+    const sources = ["'self'", nonce, ...profile.startup, ...hashes];
+    if (profile.site.includes("'wasm-unsafe-eval'")) sources.push("'wasm-unsafe-eval'");
+    const policy = "script-src " + sources.join(" ") + "; script-src-attr 'none'; connect-src " +
+      profile.connect.join(" ") + ";";
+    if (value === profile.site || (Array.isArray(value) && value.length === 1 && value[0] === profile.site)) {
+      const rest = profile.site.split(";").filter((part) => !/^\s*(?:script-src|connect-src)\s/i.test(part));
+      return policy + " " + rest.join(";");
+    }
+    // Keep stricter route policies (including sandbox) in force alongside ours.
+    return value === undefined ? policy : [value, policy].flat();
+  };
+}
+
+module.exports = { buildProfile, forRequest };

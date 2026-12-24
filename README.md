@@ -32,14 +32,13 @@ Wave. You can verify the result on your own computer.
 ## What you can do today
 
 6529 Desktop runs the front end locally on Windows, macOS and Linux.
-Some features still use [6529.io](https://6529.io) services. In RC9,
-these include posting in Waves and voting.
-
-Peer-to-peer chat and gateway selection are coming to maturity in the
-coming weeks.
+Some features, including posting in Waves and voting, still use
+[6529.io](https://6529.io) services.
 
 [Download 6529 Desktop](https://6529.io/desktop) and follow the
 [installation guide](https://6529.io/desktop/guide).
+If you use a Linux AppImage from RC10 or earlier, download the next version manually.
+See [Desktop updates](docs/updates.md) for later updates and recovery.
 Linux builds do not support calls. See [known issues](https://6529.io/desktop/known-issues)
 for other limitations.
 

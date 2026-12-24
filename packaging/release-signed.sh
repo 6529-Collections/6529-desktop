@@ -179,7 +179,9 @@ ps() { powershell.exe -NoProfile -NonInteractive -EncodedCommand "$(printf '%s' 
 # /all as well when the Windows SDK is installed here.
 check_authenticode() { # DIR
   # shellcheck disable=SC2016 # PowerShell code, expanded by PowerShell
+  PUBLISHER_CHECK="$(cygpath -w "$here/windows/release-publisher.ps1")" \
   SIGDIR="$(cygpath -w "$1")" ps '$ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"; $bad = 0; $thumbs = @{}
+. $env:PUBLISHER_CHECK
 $st = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Parent.Name -match "^[0-9]+([.][0-9]+)+$" } | Sort-Object { [version]($_.Directory.Parent.Name) } | Select-Object -Last 1
 if ($null -eq $st) { "    (signtool.exe is not installed here: Get-AuthenticodeSignature only)" }
 foreach ($f in Get-ChildItem -LiteralPath $env:SIGDIR -Recurse -File | Where-Object { $_.Extension -in ".exe", ".dll", ".node" } | Sort-Object FullName) {
@@ -188,8 +190,9 @@ foreach ($f in Get-ChildItem -LiteralPath $env:SIGDIR -Recurse -File | Where-Obj
   "    {0}: {1}, signer {2}, timestamp {3}" -f $rel, $s.Status, $s.SignerCertificate.Subject, $s.TimeStamperCertificate.Subject
   if ($s.Status -ne "Valid" -or $null -eq $s.TimeStamperCertificate) { $bad = 1; continue }
   if ($null -ne $st) { & $st.FullName verify /pa /all /q $f.FullName | Out-Null; if ($LASTEXITCODE -ne 0) { "      signtool verify /pa /all failed"; $bad = 1 } }
-  if ($rel -eq "node\node.exe") { if ($s.SignerCertificate.Subject -notmatch "(^|, )O=OpenJS Foundation(,|$)") { "      not the OpenJS Foundation"; $bad = 1 } }
-  else { $thumbs[$s.SignerCertificate.Thumbprint] = $true }
+  $role = if ($rel -eq "node\node.exe") { "Node" } else { "Desktop" }
+  if (-not (Test-ReleasePublisher $s.SignerCertificate $role)) { "      unexpected $role publisher"; $bad = 1; continue }
+  if ($role -eq "Desktop") { $thumbs[$s.SignerCertificate.Thumbprint] = $true }
 }
 if ($thumbs.Count -ne 1) { "    the files carry $($thumbs.Count) certificates, not one"; $bad = 1 }
 exit $bad'
@@ -211,8 +214,11 @@ presign() { # KEY
     --role-session-name desktop-release-presign --duration-seconds "$(( secs < 900 ? 900 : secs ))" \
     --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text | tr -d '\r')
   [ -n "${st:-}" ] || die "could not assume the profile's role for the pre-signed link"
-  env -u AWS_PROFILE AWS_ACCESS_KEY_ID="$ak" AWS_SECRET_ACCESS_KEY="$sk" AWS_SESSION_TOKEN="$st" \
-    aws s3 presign "s3://$DESKTOP_SIGNING_BUCKET/$1" --expires-in "$secs"
+  (
+    unset AWS_PROFILE
+    AWS_ACCESS_KEY_ID="$ak" AWS_SECRET_ACCESS_KEY="$sk" AWS_SESSION_TOKEN="$st" \
+      aws s3 presign "s3://$DESKTOP_SIGNING_BUCKET/$1" --expires-in "$secs"
+  )
 }
 
 # Follow a run to its end; fail with the failed steps' log.
@@ -291,13 +297,29 @@ PY
   UPLOADED+=("$key")
   # The link travels as an input of a public repository's run (masked there):
   # short-lived, never printed.
+  # --- transfer request ---
+  set +x
   url=$(presign "$key") || die "could not make the pre-signed link"
-  [ -n "$url" ] || die "could not make the pre-signed link"
-  curl -fsS -r 0-0 "$url" > /dev/null || die "the pre-signed link does not work"
+  url=${url%$'\r'}
+  [[ -n "$url" && "$url" != *[[:cntrl:]]* && "$url" != *'"'* && "$url" != *'\'* ]] ||
+    die "could not make the pre-signed link"
+  builtin printf 'url = "%s"\n' "$url" |
+    curl -q -fsS -r 0-0 --config - > /dev/null 2>&1 || die "the pre-signed link does not work"
   before=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  started=$(gh workflow run "$WORKFLOW" -R "$CORE" --ref "$CORE_REF" -f version="$VER" -f kind="$kind" "${platform_args[@]}" \
-    -f notarize="$notarize" -f bundle_url="$url" -f bundle_sha256="$sha" -f recipient_cert="$(cat "$WORK/transfer.pem")" 2>&1)
+  started=$(builtin printf '%s' "$url" |
+    "$py" -I -c 'import json, sys
+version, kind, notarize, sha, windows_only, cert = sys.argv[1:]
+with open(cert, encoding="ascii") as f:
+    recipient = f.read().rstrip("\n")
+inputs = dict(version=version, kind=kind, notarize=notarize, bundle_sha256=sha,
+              recipient_cert=recipient, bundle_url=sys.stdin.read())
+if windows_only == "1":
+    inputs["platforms"] = "windows"
+json.dump(inputs, sys.stdout)' "$VER" "$kind" "$notarize" "$sha" "$windows_only" "$(native_path "$WORK/transfer.pem")" |
+    gh workflow run "$WORKFLOW" -R "$CORE" --ref "$CORE_REF" --json 2>&1) ||
+    die "could not request the signing run"
   unset url
+  # --- end of transfer request ---
   crun=$(grep -oE 'actions/runs/[0-9]+' <<< "$started" | grep -oE '[0-9]+$' || true)
   for _ in 1 2 3 4 5 6; do
     [ -n "$crun" ] && break
@@ -305,13 +327,14 @@ PY
     crun=$(gh run list -R "$CORE" --workflow "$WORKFLOW" --event workflow_dispatch --limit 5 \
       --json databaseId,createdAt --jq "[.[] | select(.createdAt >= \"$before\")] | last | .databaseId // empty")
   done
-  [ -n "$crun" ] || die "the run did not appear: $started"
+  [ -n "$crun" ] || die "the run did not appear"
   echo "$crun" > "$outdir.run"
   follow "$crun"
   gh run download "$crun" -R "$CORE" -D "$WORK/signed-$kind"
   for p in "$WORK/signed-$kind"/*/*.tar.p7m; do
     openssl smime -decrypt -binary -inform DER -in "$p" -inkey "$WORK/transfer.key" -out "$WORK/signed.tar"
-    (cd "$outdir" && tar --force-local -xf "$WORK/signed.tar")
+    "$py" -I "$(native_path "$here/signing/returned_files.py")" \
+      "$(native_path "$bundle")" "$(native_path "$outdir")" "$(native_path "$WORK/signed.tar")"
   done
   rm -f "$WORK/transfer.key" "$WORK/signed.tar"
   cp "$WORK/signed-$kind/desktop-$VER-SHA256SUMS/SHA256SUMS" "$outdir/SHA256SUMS"
@@ -557,9 +580,17 @@ else
   mkdir -p "$WORK/final" && cp "$OUT/$setup_name" "$WORK/final/"
   check_authenticode "$WORK/final" || die "the signed setup .exe failed the check above"
   log "done: $OUT. Install it once (packaging/windows/test-install.ps1) and check the installed uninstall.exe is signed (docs/release-checklist.md 4.2)."
-  [ -z "$dmg_name" ] || log "  On a Mac, before publishing: spctl -a -vv -t open --context context:primary-signature <dmg>;"
-  [ -z "$dmg_name" ] || log "  xcrun stapler validate <dmg>; mount it and spctl -a -vv -t exec on the app (docs/release-checklist.md)."
-  [ -z "$arm64_dmg" ] || log "  Universal: lipo -archs on the app's programs, and a start on an Intel Mac (docs/release-checklist.md 4.3)."
+  if [ -n "$arm64_dmg" ] && [ "$identity" = production ] && [ "$notarize" = true ]; then
+    manifest_sha=$(sha256_of "$OUT/release.json")
+    log "  macOS verification pending. Copy release.json and both final disk images to the Mac."
+    log "  Before publication run python3 -I packaging/macos/verify_release.py RELEASE_DIR $manifest_sha"
+    log "  Keep the result and test first launch on Intel and Apple silicon (docs/release-checklist.md)."
+  elif [ -n "$dmg_name" ]; then
+    log "  macOS test build only. Do not publish this disk image."
+    log "  On a Mac check spctl -a -vv -t open --context context:primary-signature <dmg>."
+    log "  Check xcrun stapler validate <dmg> and spctl -a -vv -t exec on the mounted app."
+    [ -z "$arm64_dmg" ] || log "  Check lipo -archs on the app's programs and test first launch on Intel."
+  fi
   [ -z "$appimage" ] || log "  Linux: $appimage is not signed; start it once on a Linux desktop before publishing (docs/release-checklist.md 4.3a)."
 fi
 (cd "$OUT" && cat SHA256SUMS)

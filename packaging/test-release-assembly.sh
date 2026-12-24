@@ -121,6 +121,9 @@ for f in release["release"]["files"]:
 d = release["linux"]
 a = d["appimage"]
 want = hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest()
+listed = [f for f in release["release"]["files"] if f["name"] == sys.argv[3]]
+if len(listed) != 1 or listed[0]["sha256"] != want or listed[0]["size"] != a["size"]:
+    sys.exit("The release list input must identify the assembled AppImage by name, size and SHA-256.")
 ok = (a["name"] == sys.argv[3] and a["sha256"] == want and a["size"] == 15 and d["signed"] is False
       and d["web_bundle"] == {"commit": "w"} and d["built_at"] == "2026-12-07T12:00:00Z"
       and d["bundle_facts"] == ["# packages (dpkg-query)", "libwebkit2gtk-4.1-0 2.50.0"])
@@ -249,5 +252,57 @@ linux_case program "$appimage_name" program "$commit"
 check_linux program
 [ "$status" -ne 0 ] && [[ "$out" == *"not a type 2 AppImage"* ]] || fail "a program without the AppImage mark is not refused: $out"
 ok "a file that is not an x86-64 type 2 AppImage is refused"
+
+# Exercise only the return list with local names and in-memory metadata.
+"$py" -I - "$(native_path "$pkg_dir/signing/returned_files.py")" "$(native_path "$work")" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+import tarfile
+
+plan = runpy.run_path(sys.argv[1])["plan"]
+bundle = Path(sys.argv[2]) / "submitted"
+outdir = Path(sys.argv[2]) / "returned"
+outdir.mkdir()
+app = "windows/nsis/uninstall.exe"
+vendor = "windows/node/node.exe"
+dmg = "macos/Desktop.dmg"
+for name in [app, dmg, vendor, "build-info.json"]:
+    path = bundle / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+folder = tarfile.TarInfo("./windows")
+folder.type = tarfile.DIRTYPE
+program = tarfile.TarInfo("./" + app)
+image = tarfile.TarInfo(dmg)
+assert plan(bundle, outdir, [folder, program]) == [(program, outdir.resolve() / app)]
+assert plan(bundle, outdir, [image]) == [(image, outdir.resolve() / dmg)]
+
+for extra in [program, tarfile.TarInfo(vendor), tarfile.TarInfo("build-info.json"),
+              tarfile.TarInfo("windows/other.exe")]:
+    try:
+        plan(bundle, outdir, [program, extra])
+    except ValueError:
+        continue
+    raise SystemExit("accepted a duplicate or unexpected signing result")
+assert not list(outdir.iterdir())
+
+installer = Path(sys.argv[2]) / "installer-inputs"
+setup = "windows/Desktop-setup.exe"
+(installer / "windows").mkdir(parents=True)
+(installer / setup).touch()
+member = tarfile.TarInfo(setup)
+assert plan(installer, outdir, [member]) == [(member, outdir.resolve() / setup)]
+(outdir / "windows").mkdir()
+(outdir / setup).touch()
+try:
+    plan(installer, outdir, [member])
+except ValueError:
+    pass
+else:
+    raise SystemExit("accepted a second copy of the installer")
+PY
+ok "each signing pass accepts its own files once"
 
 echo "$passed passed"
