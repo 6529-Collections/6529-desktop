@@ -46,7 +46,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # bridge-auth: native API calls (rustls + ring, webpki roots), profile-state
 # encryption with a key kept in the OS credential store.
-ureq = { version = "=3.5.1", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 chacha20poly1305 = "=0.10.1"
 base64 = "=0.23.1"
 # engine: the engine API token is zeroed when dropped (already in the lock).
