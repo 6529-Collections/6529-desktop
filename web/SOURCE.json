@@ -3,5 +3,5 @@
   "core_commit": "e156b50689e974b77535ef69f9e96d13fabd1c4c",
   "website_repository": "6529-Collections/6529seize-frontend",
   "website_commit": "6d21812852b74713c0fdb4b11f5514d93e0e1f13",
-  "website_commit_source": "Reviewed frontend revision for Desktop RC11"
+  "website_commit_source": "Desktop RC12 uses the frontend revision from RC11"
 }
