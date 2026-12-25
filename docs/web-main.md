@@ -26,6 +26,17 @@ checks its startup scripts separately. Links to the exported HTML files open
 the corresponding documentation pages. For pages it renders on demand, the
 server gives Next.js a fresh nonce for each response.
 
+## Public peer chat
+
+The bundled website checks membership at `https://wave-peer.6529.io/v1/view`
+and exchanges messages through `wss://wave-peer.6529.io/v1/relay`. Desktop
+lists both paths in `connect-src`. When the website changes either address,
+check the [connection policy](../web/desktop-csp.cjs) before packaging Desktop.
+
+The [server tests](../web/server.test.mjs) check both paths in the headers
+for a sample Wave page. They also check that a page can still deny connections.
+They use a sample site and send no peer messages.
+
 ## Upload media
 
 The website asks the API for a signed URL before it uploads a file or one
