@@ -2,6 +2,6 @@
   "core_repository": "6529-Collections/6529-core",
   "core_commit": "e156b50689e974b77535ef69f9e96d13fabd1c4c",
   "website_repository": "6529-Collections/6529seize-frontend",
-  "website_commit": "350bb8b9031fd989c9df2e04c1f2701fa3521752",
-  "website_commit_source": "Desktop RC14 bundles versioned language flags for upgrades from RC12."
+  "website_commit": "b255ffc6212381eb09941163f914a625201bbc1c",
+  "website_commit_source": "Desktop RC15 lets Enter reopen the language picker after a mouse click."
 }

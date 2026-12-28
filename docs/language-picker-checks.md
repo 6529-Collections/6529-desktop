@@ -16,6 +16,7 @@ Match the count to the language list in the bundled website. For example, RC14 h
 - Open the picker and use the keyboard to reach Automatic and every language in the bundled website. Check the visible focus indicator and scroll position at each step. Each row must stay clear of the title bar.
 - Read each visible language name and inspect its flag. Compare each image with the expected flag. In RC14, pay particular attention to Arabic, Basque, Hebrew, Lithuanian and Urdu. A successful download alone cannot tell you which flags appear.
 - Press Escape. Confirm the picker closes, focus returns to the button and the choice stays the same.
+- Click the button again with the mouse. Press Escape, then Enter. Check that the picker reopens with the same language selected.
 - Choose Basque. Check the translated controls. Open the translation warning and read the message. Press Escape and confirm that focus returns to the warning button.
 - Repeat with Persian. Check the translated text, right-to-left layout and keyboard navigation.
 - Reload and check that Persian remains selected. Quit and reopen the app. Check the choice again.
