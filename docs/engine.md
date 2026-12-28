@@ -24,6 +24,8 @@ The [pair test](../packaging/test_client_pair.py) starts the service on the loca
 
 A source change can precede the next Desktop version. Leave `desktop_version` set to `null` only during that review. To try the pending pin, append `--candidate` to the review and build commands. Production packaging requires a decision for the new version. Before signing, the release script checks the build record against the committed review. The release list check also compares the Client and Desktop revisions for each installer.
 
+For pull requests, the required Linux Rust job checks the public repository ID once before checkout. Each platform checks the previous tag, Git history, tree, versions and archive digest when it builds the candidate. To check the repository ID locally as well, run `python3 -IB packaging/client_review.py --candidate --public`. Release builds, signing and updates always check the repository ID when they verify public source.
+
 ## Startup
 
 1. The [host](../src-tauri/src/engine.rs) checks the executable’s version.

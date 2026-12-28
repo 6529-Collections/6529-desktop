@@ -2,11 +2,12 @@
 
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("client_review", Path(__file__).with_name("client_review.py"))
 check = importlib.util.module_from_spec(spec)
@@ -114,6 +115,44 @@ class ClientReview(unittest.TestCase):
                     patch.object(check, "git") as git, self.assertRaisesRegex(ValueError, "unexpected public Client"):
                 check.check_public(self.data)
             git.assert_not_called()
+
+    def test_only_candidate_archives_can_use_the_separate_repository_check(self):
+        for n, (args, separate) in enumerate([
+                (["--candidate"], True), (["--candidate", "--public"], False),
+                ([], False), (["--public"], False)]):
+            archive = self.root / f"client{n}.tar"
+            with self.subTest(args=args), patch.object(check, "ROOT", self.root), \
+                    patch.object(check.sys, "argv", ["review", *args, "--archive", str(archive)]), \
+                    patch.object(check.sys, "stdout", io.StringIO()), \
+                    patch.object(check, "checked_archive", return_value=b"archive") as source, \
+                    patch.object(check, "check_public", return_value=b"archive") as public:
+                check.main()
+                (source if separate else public).assert_called_once_with(self.data)
+                (public if separate else source).assert_not_called()
+                self.assertEqual(archive.read_bytes(), b"archive")
+
+    def test_public_fetch_retries_only_short_transient_failures(self):
+        def reply(status, wait=None):
+            r = Mock(status=status)
+            r.getheader.return_value = wait
+            r.read.return_value = b"metadata"
+            return r
+
+        for status, wait in [(503, None), (429, "3"), (403, "1")]:
+            with self.subTest(status=status), patch.object(check.time, "sleep") as pause, \
+                    patch.object(check.http.client, "HTTPSConnection") as conn:
+                conn.return_value.getresponse.side_effect = [reply(status, wait), reply(200)]
+                self.assertEqual(check.get("example.invalid", "/test"), b"metadata")
+                pause.assert_called_once_with(int(wait or "1"))
+                self.assertEqual(conn.return_value.close.call_count, 2)
+        for status, wait, calls in [(403, None, 1), (429, "60", 1), (302, "1", 1), (502, None, 3)]:
+            with self.subTest(status=status), patch.object(check.time, "sleep") as pause, \
+                    patch.object(check.http.client, "HTTPSConnection") as conn:
+                conn.return_value.getresponse.return_value = reply(status, wait)
+                with self.assertRaisesRegex(ValueError, f"HTTP {status}"):
+                    check.get("example.invalid", "/test")
+                self.assertEqual(conn.call_count, calls)
+                self.assertEqual(pause.call_count, calls - 1)
 
     def test_compare_the_previous_pin_to_the_public_desktop_tag(self):
         meta = {"id": check.CLIENT_ID, "full_name": check.CLIENT, "private": False,

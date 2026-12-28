@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = "engine/CLIENT-REVIEW.json"
@@ -104,14 +105,22 @@ def review(root, candidate=False):
 
 
 def get(host, path):
-    conn = http.client.HTTPSConnection(host, timeout=30)
-    try:
-        conn.request("GET", path, headers={"User-Agent": "6529-desktop-client-review"})
-        r = conn.getresponse()
-        require(r.status == 200, f"{host}{path} returned HTTP {r.status}")
-        return r.read(1024 * 1024)
-    finally:
-        conn.close()
+    for attempt in range(3):
+        conn = http.client.HTTPSConnection(host, timeout=30)
+        try:
+            conn.request("GET", path, headers={"User-Agent": "6529-desktop-client-review"})
+            r = conn.getresponse()
+            if r.status == 200:
+                return r.read(1024 * 1024)
+            wait = r.getheader("Retry-After")
+            if wait is None and r.status in (500, 502, 503, 504):
+                wait = str(2 ** attempt)
+            require(attempt < 2 and r.status in (403, 429, 500, 502, 503, 504)
+                    and re.fullmatch("[0-9]{1,2}", wait or "") and int(wait) <= 10,
+                    f"{host}{path} returned HTTP {r.status}")
+        finally:
+            conn.close()
+        time.sleep(max(1, int(wait)))
 
 
 def git(root, *args):
@@ -163,6 +172,10 @@ def check_public(data):
     meta = load(get("api.github.com", "/repos/" + CLIENT))
     require(meta["id"] == CLIENT_ID and meta["full_name"] == CLIENT and meta["private"] is False
             and meta["default_branch"] == "main" and not meta["archived"], "unexpected public Client repository")
+    return checked_archive(data)
+
+
+def checked_archive(data):
     with tempfile.TemporaryDirectory(prefix="desktop-client-") as repo:
         refs = git(repo, "ls-remote", "--refs", "--tags", f"https://github.com/{DESKTOP}.git", "v*")
         previous_tag(data, refs.decode("utf-8"))
@@ -219,7 +232,9 @@ def main():
             require(isinstance(entry["installers"], list), "expected the checked installers")
             check_facts(ROOT, data, load(entry["manifest"]), entry["installers"])
         if args.public or args.archive:
-            source = check_public(data)
+            # Linux Rust checks the live repository ID once for all PR jobs.
+            # Release jobs and explicit --public checks verify it themselves.
+            source = checked_archive(data) if args.candidate and not args.public else check_public(data)
             if args.archive:
                 with args.archive.open("xb") as out:
                     out.write(source)
