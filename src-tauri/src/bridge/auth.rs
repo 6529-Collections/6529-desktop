@@ -295,6 +295,7 @@ fn serialize_result(result: AuthResult<Value>) -> Result<Value, String> {
 #[tauri::command]
 pub async fn native_auth_connection_share<R: Runtime>(
   app: AppHandle<R>,
+  locale: Option<String>,
   webview: Webview<R>,
   request: Option<Value>,
 ) -> Result<Value, String> {
@@ -304,7 +305,7 @@ pub async fn native_auth_connection_share<R: Runtime>(
   let result = run(&app, "createConnectionShare", move |a| {
     a.create_connection_share(&request, |message| {
       crate::window::main_window_at_app(&caller)
-        && crate::bridge::confirmation::ask(&caller, message)
+        && crate::bridge::confirmation::ask(&caller, message, locale.as_deref())
         && crate::window::main_window_at_app(&caller)
     })
   })

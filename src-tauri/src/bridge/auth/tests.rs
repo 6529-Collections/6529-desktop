@@ -422,7 +422,8 @@ fn connection_share_with_and_without_source_proof() {
         "client_type": "desktop",
         "client_address": ADDR,
       }),
-      |message| {
+      |prompt| {
+        let message = prompt.text(None);
         assert!(message.contains(ADDR_LC));
         assert!(message.contains("mobile device"));
         assert!(message.contains("encrypted device setup"));
@@ -451,7 +452,8 @@ fn connection_share_with_and_without_source_proof() {
   h.auth
     .create_connection_share(
       &json!({ "access_token": session["access_token"] }),
-      |message| {
+      |prompt| {
+        let message = prompt.text(None);
         assert!(message.contains(ADDR_LC));
         assert!(message.contains("mobile device"));
         assert!(!message.contains("encrypted device setup"));
@@ -500,7 +502,8 @@ fn connection_share_requires_a_matching_selected_profile_and_fresh_approval() {
     "access_token": session["access_token"], "target_client_type": "desktop",
   });
   let before = h.api.requests().len();
-  let unexpected = |_: String| -> bool { panic!("unexpected connection prompt") };
+  let unexpected =
+    |_: crate::bridge::confirmation::Prompt| -> bool { panic!("unexpected connection prompt") };
   assert!(h
     .auth
     .create_connection_share(&request, unexpected)
@@ -512,7 +515,8 @@ fn connection_share_requires_a_matching_selected_profile_and_fresh_approval() {
 
   let canceled = h
     .auth
-    .create_connection_share(&request, |message| {
+    .create_connection_share(&request, |prompt| {
+      let message = prompt.text(None);
       assert!(message.contains(ADDR_LC));
       assert!(message.contains("another computer"));
       assert!(h

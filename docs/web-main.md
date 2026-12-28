@@ -61,25 +61,44 @@ original log unchanged.
 
 ## Language support
 
-Changing the website language leaves some Desktop messages in English.
+Desktop uses the first language it supports in your system preferences
+while it opens the website. If startup fails, you can compare the
+recovery steps with **English (US)**. Switching languages keeps any log
+excerpt you pasted into the editor.
 
-- The startup page appears before the website loads. The recovery steps,
-  log controls and native errors tell you how to reopen the app.
-- When you open too many links at once, the notice tells you when to try
-  again. Desktop marks this text as English for screen readers.
-- The sign-in prompt names the account and the type of device you chose
-  and asks you to confirm. The update prompt lists the settings you chose
-  and explains how they affect automatic installs.
+Once the website opens, its language picker also controls the notice for
+opening too many links and two native prompts. The sign-in prompt shows
+the account and the device type. The update prompt lists the proposed
+changes and explains who installs security updates.
 
-Windows uses the system language for its dialog buttons. On macOS and Linux
-the buttons read **Cancel** and **Continue**. Until these messages have
-translations, choose **Cancel** if you are unsure what the prompt means.
+Translations are in beta. The prompts include the English text after
+each translation so you can check the details before you continue.
+If you are unsure, cancel. Windows uses the system language for its
+dialog buttons. On macOS and Linux the buttons use the website language.
 
-The Desktop team owns translation of these messages. Use the system
-language at startup and the website language for requests made after
-startup. Keep English as the fallback when a translation is missing.
-The website and app need to agree on message codes before the website can
-translate the results of these requests.
+Desktop falls back to English for an unsupported language. The host loads
+[recovery instructions](../src-tauri/frontend/startup-text.js) before
+the website starts. The [link notices](../src-tauri/bridge-js/01-link-text.js)
+and [confirmation messages](../src-tauri/src/bridge/prompts.json) also
+ship with the installer.
+
+### Translation coverage
+
+The host supports the 76 languages and regional variants of the
+[multilingual website](https://github.com/6529-Collections/6529seize-frontend).
+An installed app keeps the website it shipped with until you update it.
+The Desktop team maintains these translations. When adding a language,
+check the recovery steps, account warnings and both update settings
+against the English text. Use the same form of address in the recovery
+steps, link notices and confirmation prompts.
+Run the [bridge tests](../CONTRIBUTING.md#test-a-change)
+and check the text in the app. AI-assisted translations can contain errors.
+
+Some errors still appear in English after you choose another language.
+For example, the host sends the website English text when you cancel
+a sign-in code, try an older sharing method or cannot change an update
+setting. The Desktop and website teams need to agree on message codes
+so the website can translate these results.
 
 ## Review a website change
 

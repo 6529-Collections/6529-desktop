@@ -85,8 +85,11 @@ const showLinkLimit = function () {
   if (linkNotice || !document.body) return;
   const notice = document.createElement("div");
   notice.setAttribute("role", "status");
-  notice.setAttribute("lang", "en");
-  notice.setAttribute("dir", "ltr");
+  const locale = desktopLocale(document.documentElement?.lang);
+  const translated = typeof linkLimitText !== "undefined" &&
+    Object.prototype.hasOwnProperty.call(linkLimitText, locale) && linkLimitText[locale];
+  notice.setAttribute("lang", translated ? locale : "en");
+  notice.setAttribute("dir", translated ? translated.dir : "ltr");
   linkNotice = notice;
   document.body.appendChild(notice);
   // Let the empty live region enter the accessibility tree before filling it.
@@ -97,7 +100,7 @@ const showLinkLimit = function () {
       "background:Canvas;color:CanvasText;border:1px solid currentColor;" +
       "padding:12px 16px;border-radius:8px;font:16px/1.4 system-ui;" +
       "pointer-events:none;z-index:2147483647";
-    notice.textContent = "Too many links at once. Wait five seconds and try again.";
+    notice.textContent = translated?.text || "Too many links at once. Wait five seconds and try again.";
     window.setTimeout(function () {
       notice.textContent = "";
       notice.remove();
