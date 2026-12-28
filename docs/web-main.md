@@ -89,7 +89,9 @@ The host supports the 76 languages and regional variants of the
 An installed app keeps the website it shipped with until you update it.
 The Desktop team maintains these translations. When adding a language,
 check the recovery steps, account warnings and both update settings
-against the English text. Run the [bridge tests](../CONTRIBUTING.md#test-a-change)
+against the English text. Use the same form of address in the recovery
+steps, link notices and confirmation prompts.
+Run the [bridge tests](../CONTRIBUTING.md#test-a-change)
 and check the text in the app. AI-assisted translations can contain errors.
 
 Some errors still appear in English after you choose another language.
