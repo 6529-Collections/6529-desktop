@@ -11,7 +11,7 @@ const read = (file) =>
   readFileSync(new URL(`../../src-tauri/bridge-js/${file}`, import.meta.url), "utf8");
 // The files the gate depends on, in build order (build_support/bridge_script.rs
 // wraps each in its own try block inside one function).
-const FILES = ["00-core.js", "01-link-text.js", "21-api-info-external.js", "22-nav.js", "30-deeplinks.js"];
+const FILES = ["00-core.js", "01-link-text.js", "02-page-locale.js", "21-api-info-external.js", "22-nav.js", "30-deeplinks.js"];
 
 /**
  * A page with the bridge loaded over a fake Tauri IPC. `failListen(event)`

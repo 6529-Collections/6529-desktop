@@ -70,7 +70,7 @@ const nativeAuth = Object.freeze({
   createConnectionShare: function (request) {
     return call("native_auth_connection_share", {
       request: request,
-      locale: window.document?.documentElement?.lang || null,
+      locale: desktopLocale(window.document?.documentElement?.lang),
     });
   },
   // Keep the method name for compatibility with the Electron bridge.

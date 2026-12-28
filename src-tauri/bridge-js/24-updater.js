@@ -105,7 +105,7 @@ window.updater = {
   setSettings: function (settings) {
     const s = settings && typeof settings === "object" ? settings : {};
     return invoke("updater_set_settings", {
-      locale: window.document?.documentElement?.lang || null,
+      locale: desktopLocale(window.document?.documentElement?.lang),
       check: typeof s.check === "boolean" ? s.check : null,
       auto: typeof s.auto === "boolean" ? s.auto : null,
     });

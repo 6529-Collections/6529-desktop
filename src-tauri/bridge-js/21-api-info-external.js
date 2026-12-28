@@ -85,7 +85,7 @@ const showLinkLimit = function () {
   if (linkNotice || !document.body) return;
   const notice = document.createElement("div");
   notice.setAttribute("role", "status");
-  const locale = document.documentElement?.lang;
+  const locale = desktopLocale(document.documentElement?.lang);
   const translated = typeof linkLimitText !== "undefined" &&
     Object.prototype.hasOwnProperty.call(linkLimitText, locale) && linkLimitText[locale];
   notice.setAttribute("lang", translated ? locale : "en");

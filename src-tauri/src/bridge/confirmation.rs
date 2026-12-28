@@ -58,10 +58,13 @@ impl Prompt {
           Some(true) => "autoOn",
           None => "autoSame",
         }];
-        format!(
-          "{}\n\n{release}\n{install}\n\n{}",
-          copy["update"], copy["security"]
-        )
+        let mut text = format!("{}\n\n{release}\n{install}", copy["update"]);
+        // Disabling release checks also stops automatic installs.
+        if *check == Some(false) || *auto == Some(false) {
+          text.push_str("\n\n");
+          text.push_str(&copy["security"]);
+        }
+        text
       }
     }
   }
@@ -222,7 +225,9 @@ mod tests {
           let lines: Vec<_> = text.lines().collect();
           assert_eq!(lines[2], copy[&format!("check{c}")]);
           assert_eq!(lines[3], copy[&format!("auto{a}")]);
-          assert_eq!(lines[5], copy["security"]);
+          let stops_installs = check == Some(false) || auto == Some(false);
+          assert_eq!(text.contains(&copy["security"]), stops_installs);
+          assert_eq!(text.contains(&labels(None)["security"]), stops_installs);
           assert!(text.ends_with(&prompt.text(None)));
         }
       }

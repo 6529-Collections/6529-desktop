@@ -82,6 +82,22 @@ the website starts. The [link notices](../src-tauri/bridge-js/01-link-text.js)
 and [confirmation messages](../src-tauri/src/bridge/prompts.json) also
 ship with the installer.
 
+### Translation coverage
+
+The host supports the 76 languages and regional variants of the
+[multilingual website](https://github.com/6529-Collections/6529seize-frontend).
+An installed app keeps the website it shipped with until you update it.
+The Desktop team maintains these translations. When adding a language,
+check the recovery steps, account warnings and both update settings
+against the English text. Run the [bridge tests](../CONTRIBUTING.md#test-a-change)
+and check the text in the app. AI-assisted translations can contain errors.
+
+Some errors still appear in English after you choose another language.
+For example, the host sends the website English text when you cancel
+a sign-in code, try an older sharing method or cannot change an update
+setting. The Desktop and website teams need to agree on message codes
+so the website can translate these results.
+
 ## Review a website change
 
 Record the source revision and the digest of the assembled web bundle.

@@ -44,8 +44,13 @@
     text("main h1", copy.startError);
     text("main p", copy.serverError);
     text("#logs h2", copy.logs);
-    text("#or", copy.or);
-    text("#ifSet", copy.ifSet);
+    // Translators choose the order. Keep the paths as isolated code nodes.
+    const parts = copy.linuxPaths.split(/(\{primary\}|\{xdg\})/).map((part) => {
+      if (part === "{primary}") return document.getElementById("primary");
+      if (part === "{xdg}") return document.getElementById("xdg");
+      return part;
+    });
+    document.getElementById("linuxPaths").replaceChildren(...parts);
     text("summary", copy.prepare);
     text("details p", copy.paste);
     text("label", copy.excerpt);
@@ -56,8 +61,9 @@
     const other = language === preferred ? "en-US" : preferred;
     toggle.lang = other;
     toggle.dir = startupMessages[other].dir;
-    toggle.textContent = typeof Intl.DisplayNames === "function"
-      ? new Intl.DisplayNames([other], { type: "language" }).of(other) : other;
+    toggle.textContent = other === "en-US" ? "English (US)" :
+      typeof Intl.DisplayNames === "function"
+        ? new Intl.DisplayNames([other], { type: "language" }).of(other) : other;
     toggle.hidden = false;
   }
 

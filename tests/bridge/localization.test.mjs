@@ -42,10 +42,23 @@ test("startup, link notices and native prompts cover the same languages", () => 
   }
 });
 
+test("recovery keeps account data private and describes unavailable ports", () => {
+  for (const key of ["paste", "serverError"]) {
+    assert.match(startup["zu-ZA"][key], /akhawunti/);
+  }
+  for (const key of ["missing", "invalid"]) {
+    assert.doesNotMatch(startup["zu-ZA"][key], /iyeke ukuvikela/);
+  }
+  for (const [locale, price] of [
+    ["cy-GB", /rhad ac am ddim/], ["gu-IN", /મફત/], ["hi-IN", /मुफ़?्त/],
+    ["ms-MY", /percuma/], ["jv-ID", /gratis/],
+  ]) assert.doesNotMatch(startup[locale]["no-port"], price);
+});
+
 function load(languages, search, error = true) {
   const nodes = {};
   const get = (selector) => nodes[selector] ??= {
-    hidden: true, textContent: "", addEventListener(type, listener) { this[type] = listener; }, focus() {},
+    hidden: true, textContent: "", replaceChildren(...parts) { this.parts = parts; }, addEventListener(type, listener) { this[type] = listener; }, focus() {},
   };
   const document = {
     documentElement: {},
@@ -63,10 +76,10 @@ test("startup and recovery use the first supported system language and isolate l
   for (const page of ["index", "error"]) {
     assert.match(read("frontend/" + page + ".html"), /startup-text\.js" defer><\/script>\s*<script src="startup\.js" defer>/);
   }
-  assert.equal(read("frontend/error.html").match(/<code dir="ltr">/g).length, 4);
+  assert.equal(read("frontend/error.html").match(/<code dir="ltr"(?: id="(?:primary|xdg)")?>/g).length, 4);
   for (const [preferences, locale] of [
     [["?", "sr-Latn", "de-AT"], "de-DE"], [["zh-TW"], "zh-Hant"], [["zh-CN"], "zh-Hans"],
-    [["no"], "nb-NO"], [["en-CA"], "en-US"], [["ar-EG"], "ar"], [["xx"], "en-US"],
+    [["no"], "nb-NO"], [["pt-PT"], "pt-BR"], [["en-CA"], "en-US"], [["ar-EG"], "ar"], [["xx"], "en-US"],
   ]) {
     const { html, get } = load(preferences, "", false);
     assert.equal(html.lang, locale);
@@ -78,7 +91,14 @@ test("startup and recovery use the first supported system language and isolate l
     assert.equal(html.dir, startup[locale].dir);
     assert.equal(get("#detail").textContent, startup[locale].busy);
     assert.equal(get("#beta").hidden, locale.startsWith("en-"));
+    assert.ok(startup[locale].linuxPaths.includes("XDG_DATA_HOME"));
+    const paths = get("#linuxPaths").parts;
+    assert.equal(paths.filter((part) => part === get("#primary")).length, 1);
+    assert.equal(paths.filter((part) => part === get("#xdg")).length, 1);
+    assert.equal(paths.map((part) => part === get("#primary") ? "{primary}" :
+      part === get("#xdg") ? "{xdg}" : part).join(""), startup[locale].linuxPaths);
     if (locale.startsWith("en-")) continue;
+    assert.equal(get("#switch").textContent, "English (US)");
     get("#switch").click();
     assert.equal(get("#detail").textContent, startup["en-US"].busy);
     assert.equal(html.dir, "ltr");
@@ -107,12 +127,19 @@ test("recovery codes, English comparison and local redaction preserve the select
 
 test("native prompts read the current page language separately from the request", async () => {
   const calls = [];
-  const window = { document: { documentElement: { lang: "he-IL" } } };
+  const window = { document: { documentElement: { lang: "he-il" } } };
   const context = vm.createContext({
     window,
     invoke: async (command, args) => calls.push([command, args]),
     hostChannel: () => ({}),
   });
+  vm.runInContext(read("bridge-js/01-link-text.js"), context);
+  vm.runInContext(read("bridge-js/02-page-locale.js"), context);
+  for (const tag of locales) assert.equal(context.desktopLocale(tag), tag);
+  for (const [tag, locale] of [["fr", "fr-FR"], ["fr-fr", "fr-FR"], ["zh-TW", "zh-Hant"],
+    ["ja", "ja-JP"], ["invalid tag", null], ["sr-Latn", null], ["constructor", null]]) {
+    assert.equal(context.desktopLocale(tag), locale);
+  }
   vm.runInContext(read("bridge-js/10-native-auth.js"), context);
   vm.runInContext(read("bridge-js/24-updater.js"), context);
   const request = { target_client_type: "desktop" };

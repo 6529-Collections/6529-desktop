@@ -13,7 +13,9 @@ test("Desktop registers and grants only the current sharing commands", () => {
 });
 
 test("the compatibility method rejects locally and share codes still use the bridge", async () => {
-  const source = readFileSync(new URL("../../src-tauri/bridge-js/10-native-auth.js", import.meta.url), "utf8");
+  const source = ["02-page-locale.js", "10-native-auth.js"]
+    .map((name) => readFileSync(new URL("../../src-tauri/bridge-js/" + name, import.meta.url), "utf8"))
+    .join("\n");
   const window = {};
   const calls = [];
   new Function("window", "invoke", source)(window, async (command, args) => {
