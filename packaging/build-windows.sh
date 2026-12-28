@@ -106,6 +106,7 @@ fi
 
 clean_path
 if [ $production -eq 1 ]; then
+  [ $rehearsal -eq 1 ] || check_client_review
   case "${DESKTOP_UPDATE_CHANNEL:-}" in
     stable | test) export DESKTOP_UPDATE_CHANNEL ;;
     *) die "production builds need DESKTOP_UPDATE_CHANNEL=stable or test (the update channel the app follows; docs/release-checklist.md 1.2a)" ;;
@@ -132,6 +133,9 @@ check_sharp_version "$web"
 [ $production -eq 0 ] || check_release_source "$web" check
 log "web bundle layout: $(web_layout "$web")"
 check_engine "$engine" .exe
+if [ "$production" -eq 1 ] && [ "$rehearsal" -eq 0 ]; then
+  check_client_pair "$engine"
+fi
 node_exe="$(fetch_node win-x64 "$dist/cache" "${NODE_DIR:-}")"
 check_node "$node_exe"
 

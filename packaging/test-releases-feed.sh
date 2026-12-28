@@ -187,7 +187,26 @@ pfeed="$work/prepared"
 mkdir -p "$pfeed"
 expect_refusal "prepare under the release key refuses a dev build" "only production builds" \
   env FEED_DIR="$pfeed" "$tool" add "$work/rdev" 0.3.0 --notes-file "$work/notes.txt" --prepare
-FEED_DIR="$pfeed" "$tool" add "$work/r030" 0.3.0 --notes-file "$work/notes.txt" --prepare > "$work/prepare.out"
+expect_refusal "prepare refuses a release without Client provenance" "Client review failed for this release" \
+  env FEED_DIR="$pfeed" "$tool" add "$work/r030" 0.3.0 --notes-file "$work/notes.txt" --prepare
+[ ! -e "$pfeed/releases.json.next" ] || fail "unreviewed release changed the list"
+
+# The synthetic releases below have no public Git tags. Isolate the public
+# lookup in a disposable copy of the tool. Keep the real tool for all other calls.
+mirror="$work/fixture"
+mkdir -p "$mirror/signing"
+cp "$pkg_dir/lib.sh" "$tool" "$mirror/"
+cp "$pkg_dir/signing/releases_feed.py" "$mirror/signing/"
+cat > "$mirror/client_review.py" <<'PY'
+import json, sys
+assert sys.argv[1:] == ["--public", "--release"]
+entry = json.load(sys.stdin)
+facts = json.loads(entry["manifest"])
+assert entry["installers"] and all(f["size"] > 0 and len(f["sha256"]) == 64 for f in entry["installers"])
+assert facts["desktop_commit"] == "3" * 40 and facts["version"] in {"0.3.0", "0.5.0"}
+PY
+prepared="$mirror/releases-feed.sh"
+FEED_DIR="$pfeed" "$prepared" add "$work/r030" 0.3.0 --notes-file "$work/notes.txt" --prepare > "$work/prepare.out"
 [ -f "$pfeed/releases.json.next" ] && [ ! -f "$pfeed/releases.json" ] || fail "prepare signed or wrote nothing"
 grep -q "sign --sign-for-release 0.3.0 --expect-sha256 " "$work/prepare.out" || fail "prepare printed no sign command"
 ok "add --prepare writes the real list unsigned and prints the sign command"
@@ -377,10 +396,10 @@ FEED_DIR="$work/feed-uni" "$tool" add "$work/runi" 0.5.0 --notes-file "$work/not
   "$(w "$work/feed-uni/releases.json")" && ok "a universal disk image is listed under both names"
 mkdir -p "$work/feed-manual"
 expect_refusal "no automatic upgrade for legacy Apple silicon" "choose --manual-macos" \
-  env FEED_DIR="$work/feed-manual" "$tool" add "$work/runi" 0.5.0 --notes-file "$work/notes.txt" --prepare
+  env FEED_DIR="$work/feed-manual" "$prepared" add "$work/runi" 0.5.0 --notes-file "$work/notes.txt" --prepare
 expect_refusal "manual delivery requires a universal image" "needs a universal Mac image" \
-  env FEED_DIR="$work/feed-manual" "$tool" add "$work/r030" 0.3.0 --notes-file "$work/notes.txt" --manual-macos --prepare
-FEED_DIR="$work/feed-manual" "$tool" add "$work/runi" 0.5.0 --notes-file "$work/notes.txt" --manual-macos --prepare > /dev/null
+  env FEED_DIR="$work/feed-manual" "$prepared" add "$work/r030" 0.3.0 --notes-file "$work/notes.txt" --manual-macos --prepare
+FEED_DIR="$work/feed-manual" "$prepared" add "$work/runi" 0.5.0 --notes-file "$work/notes.txt" --manual-macos --prepare > /dev/null
 "$py_bin" -I -c 'import json,sys; names={f["name"] for f in json.load(open(sys.argv[1]))["releases"][0]["files"]}; sys.exit(not ("6529-Desktop_0.5.0_macos-universal.dmg" in names and "6529-Desktop_0.5.0_macos-arm64.dmg" not in names))' \
   "$(w "$work/feed-manual/releases.json.next")" && ok "manual delivery keeps only the universal name"
 # From 0.1.0-rc.6 on the Apple silicon name never comes alone (Intel Macs

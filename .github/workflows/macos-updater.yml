@@ -8,6 +8,10 @@ on:
       - rust-toolchain.toml
       - src-tauri/**
       - packaging/macos/**
+      - engine/**
+      - packaging/client_review.py
+      - packaging/test_client_pair.py
+      - packaging/linux/release-inputs.pin
       - packaging/node.pin
       - packaging/lib.sh
       - dev/fake-web/**

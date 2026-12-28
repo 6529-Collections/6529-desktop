@@ -115,6 +115,7 @@ fi
 
 clean_path
 if [ $production -eq 1 ]; then
+  [ $rehearsal -eq 1 ] || check_client_review
   case "${DESKTOP_UPDATE_CHANNEL:-}" in
     stable | test) export DESKTOP_UPDATE_CHANNEL ;;
     *) die "production builds need DESKTOP_UPDATE_CHANNEL=stable or test (the update channel the app follows; docs/release-checklist.md 1.2a)" ;;
@@ -230,6 +231,9 @@ for f in web/server.js node/bin/node engine/c6529 engine/client-signer; do
   [ -e "$res/$f" ] || die "release layout: $f is missing in the app"
 done
 check_node "$res/node/bin/node"
+if [ "$production" -eq 1 ] && [ "$rehearsal" -eq 0 ]; then
+  check_client_pair "$res/engine"
+fi
 # The four programs hold every CPU of the build.
 app_min="$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")"
 exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$plist")"
