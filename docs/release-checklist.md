@@ -29,6 +29,8 @@ Check platform signatures where the installer uses them.
 Check the build with its actual update channel, either `stable` or `test`.
 A rehearsal uses separate test inputs. Never submit a rehearsal build for release.
 
+Run the [language picker checks](language-picker-checks.md) after both the clean install and the upgrade. Record results separately for each platform and architecture.
+
 ### Verify the final macOS disk image
 
 After assembly, copy `release.json` and both final disk images to a folder
