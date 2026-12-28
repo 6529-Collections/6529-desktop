@@ -2,6 +2,6 @@
   "core_repository": "6529-Collections/6529-core",
   "core_commit": "e156b50689e974b77535ef69f9e96d13fabd1c4c",
   "website_repository": "6529-Collections/6529seize-frontend",
-  "website_commit": "9021ddefb84e3f34c0db28685de7a967331fe163",
-  "website_commit_source": "Desktop RC13 uses the multilingual website from main"
+  "website_commit": "350bb8b9031fd989c9df2e04c1f2701fa3521752",
+  "website_commit_source": "Desktop RC14 bundles versioned language flags for upgrades from RC12."
 }
