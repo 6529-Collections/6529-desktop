@@ -2,6 +2,6 @@
   "core_repository": "6529-Collections/6529-core",
   "core_commit": "e156b50689e974b77535ef69f9e96d13fabd1c4c",
   "website_repository": "6529-Collections/6529seize-frontend",
-  "website_commit": "6d21812852b74713c0fdb4b11f5514d93e0e1f13",
-  "website_commit_source": "Desktop RC12 uses the frontend revision from RC11"
+  "website_commit": "9021ddefb84e3f34c0db28685de7a967331fe163",
+  "website_commit_source": "Desktop RC13 uses the multilingual website from main"
 }
