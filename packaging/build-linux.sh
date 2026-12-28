@@ -79,6 +79,7 @@ fi
 
 clean_path
 if [ $production -eq 1 ]; then
+  check_client_review
   case "${DESKTOP_UPDATE_CHANNEL:-}" in
     stable | test) export DESKTOP_UPDATE_CHANNEL ;;
     *) die "production builds need DESKTOP_UPDATE_CHANNEL=stable or test (the update channel the app follows; docs/release-checklist.md 1.2a)" ;;
@@ -189,6 +190,7 @@ done
 "$res/node/bin/node" --version | grep -qx "v$(pin_value "$pkg_dir/node.pin" version)" \
   || die "the bundled node does not run or is not the pinned version"
 "$res/engine/c6529" --version | grep -q '^c6529 ' || die "the bundled c6529 does not run"
+[ "$production" -eq 0 ] || check_client_pair "$res/engine"
 desktop_file="$(ls "$check/squashfs-root/"*.desktop | head -n 1)"
 log "  desktop entry: $(basename "$desktop_file")"
 grep -E '^(Name|Exec|MimeType|Categories)=' "$desktop_file" | sed 's/^/[packaging]   /'

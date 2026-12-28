@@ -1,0 +1,17 @@
+{
+  "desktop_version": null,
+  "previous": {
+    "desktop_version": "0.1.0-rc.15",
+    "commit": "4d2198cd53d01354c675010de4610d49d34142b1",
+    "version": "0.1.0"
+  },
+  "repository": "6529-Collections/6529-client",
+  "repository_id": 1515555334,
+  "reviewed_main": "35ab4740b71c50ae6706a955ff38159bce9de408",
+  "commit": "35ab4740b71c50ae6706a955ff38159bce9de408",
+  "tree": "4da916fce866660f3ec4c39b7a0418a2acd1d053",
+  "version": "0.1.0",
+  "archive_sha256": "d122c05ba6dcc1b3afb69ddfb537f961e1ee912004d98dd5b2d37ddbc7023977",
+  "decision": "update",
+  "reason": "Build both programs from public Client source on all platforms. This revision keeps the Desktop loopback API and updates the bundled SQLite library."
+}

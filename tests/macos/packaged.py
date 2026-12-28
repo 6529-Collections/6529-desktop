@@ -22,6 +22,15 @@ const step = name => fetch('/qualification-' + name, {method: 'POST'});
   await step("page");
   const info = await window.api.getInfo();
   await step("info");
+  if (info.app_version !== '0.0.900-rehearsal.1') {
+    const deadline = Date.now() + 30000;
+    while (true) {
+      const client = await window.api.getEngineStatus();
+      if (client.running && client.version === REVIEWED_CLIENT) break;
+      if (Date.now() >= deadline) throw new Error('The reviewed Client did not start');
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
   window.api.onNavigate(() => {});
   window.api.onWalletConnection(() => {});
   await window.api.navigationReady();
@@ -70,7 +79,10 @@ def sample_site(root):
     if source.count(handle) != 1 or source.count("</script>") != 1:
         sys.exit("The sample site's probe locations changed.")
     handler = HANDLER.replace("REPORT_FILE", json.dumps(str(root / "result.json")))
-    program = source.replace(handle, handle + handler).replace("</script>", PROBE + "</script>")
+    review = json.loads(Path("engine/CLIENT-REVIEW.json").read_bytes())
+    version = review["version"] + "+g" + review["commit"][:12]
+    probe = PROBE.replace("REVIEWED_CLIENT", json.dumps(version))
+    program = source.replace(handle, handle + handler).replace("</script>", probe + "</script>")
     site = root / "server.js"
     site.write_text(program)
     return site
@@ -93,10 +105,15 @@ def previous_release(root):
 def package(root, runtime, site, number):
     repo = previous_release(root) if number == 1 else Path.cwd()
     target = Path("src-tauri/target").resolve()
+    resources = {runtime: "node/bin/node", str(site): "web/server.js"}
+    pair = root / "pair"
+    if number != 1:
+        for name in ("c6529", "client-signer"):
+            resources[str(pair / name)] = "engine/" + name
     config = root / "tauri.qualification.json"
     config.write_text(json.dumps({
         "productName": NAME, "identifier": IDENTIFIER, "version": PREFIX + str(number),
-        "bundle": {"active": True, "resources": {runtime: "node/bin/node", str(site): "web/server.js"}},
+        "bundle": {"active": True, "resources": resources},
     }))
     env = {**os.environ, "CARGO_TARGET_DIR": str(target),
            "DESKTOP_UPDATE_CHANNEL": "test", "DESKTOP_BACKEND_TARGET": "test",
@@ -121,6 +138,12 @@ def package(root, runtime, site, number):
     run("bash", "-ec", 'source packaging/lib.sh; check_node "$1"', "test", node)
     if site.read_bytes() != (copy / "Contents/Resources/web/server.js").read_bytes():
         sys.exit("Unexpected web bundle.")
+    if number != 1:
+        installed = copy / "Contents/Resources/engine"
+        for name in ("c6529", "client-signer"):
+            if (installed / name).read_bytes() != (pair / name).read_bytes():
+                sys.exit(f"The disk image changed {name}.")
+        run(sys.executable, "-IB", "packaging/test_client_pair.py", installed)
     return copy
 
 
@@ -219,6 +242,7 @@ def main(runtime):
         if root != Path(tmp):
             print("Resolved the temporary folder before launching the app.", flush=True)
         site = sample_site(root)
+        run("bash", "engine/build-reviewed.sh", root / "pair", "--candidate", timeout=1200)
         live = root / "Applications Ω" / (NAME + ".app")
         live.parent.mkdir()
         for number in (1, 2, 3, 4):
@@ -233,7 +257,7 @@ def main(runtime):
                 previous.rename(live)
                 launch(live, 2, False, False)
         launch(live, 4, True, True)
-        print("Manual recovery passed with the sample site. Core and notarization were excluded.")
+        print("Manual recovery passed with the sample site and reviewed Client. The apps were not notarized.")
 
 
 if __name__ == "__main__":

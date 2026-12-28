@@ -1,6 +1,6 @@
 <# Private runner build, assembly and verification; never publishes a release.
-   Source and web bundle are pinned; the unchanged engine is reused from the
-   verified signed rc.2 installer. All context and outputs remain private. #>
+   Build both Client programs from reviewed public source before signing.
+   All context and outputs remain private. #>
 param(
   [ValidateSet('Inputs', 'Assemble', 'Verify')][string]$Phase = 'Inputs',
   [string]$SourceCommit = $env:GITHUB_SHA,
@@ -33,9 +33,9 @@ $WebHash = Read-Pin $InputsPin 'web_zip_sha256'
 if ($WebHash -cnotmatch '\A[0-9a-f]{64}\z' -or $WebHash -eq ('0' * 64)) { throw 'Pin the web zip checksum before Windows packaging' }
 $EngineCommit = Read-Pin 'engine/ENGINE.pin' 'commit'
 $EngineVersion = Read-Pin 'engine/ENGINE.pin' 'version'
-# These two signed binaries only attest to this exact engine. Changing
-# ENGINE.pin requires a corresponding verified source of Windows binaries.
-if ($EngineCommit -cne '4d2198cd53d01354c675010de4610d49d34142b1' -or $EngineVersion -cne '0.1.0' -or (Read-Pin $InputsPin 'engine_commit') -cne $EngineCommit) { throw 'Signed Windows engine baseline does not match the engine pins' }
+if ((Read-Pin $InputsPin 'engine_commit') -cne $EngineCommit) { throw 'Client pins differ' }
+& python -IB (Join-Path $Repo 'packaging/client_review.py')
+if ($LASTEXITCODE -ne 0) { throw 'Client review failed' }
 if ($env:GITHUB_OUTPUT) { "version=$Version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT }
 function Assert-ReleaseFacts($Facts, $Web) {
   if ($Facts.node.version -cne ('v' + (Read-Pin 'packaging/node.pin' 'version')) -or
@@ -105,6 +105,18 @@ function Valid-Signature([string]$File, [string]$Role = 'Desktop') {
     throw "Unexpected $Role publisher for $File"
   }
 }
+function Assert-SignedClient([string]$Directory) {
+  $clientDir = $null
+  foreach ($name in 'c6529.exe', 'client-signer.exe') {
+    $files = @(Get-ChildItem -LiteralPath $Directory -Recurse -File -Filter $name)
+    if ($files.Count -ne 1) { throw "Expected one signed $name" }
+    if ($clientDir -and $clientDir -cne $files[0].DirectoryName) { throw 'The Client programs must be together' }
+    $clientDir = $files[0].DirectoryName
+    Valid-Signature $files[0].FullName
+  }
+  & python -IB (Join-Path $Repo 'packaging/test_client_pair.py') $clientDir
+  Check-Exit 'signed Client service and signer'
+}
 function Run-Bash([string]$Script) {
   & $Bash -lc $Script
   Check-Exit 'packaging command'
@@ -123,6 +135,7 @@ if ($Phase -eq 'Verify') {
   Valid-Signature $setup
   $unpacked = Join-Path $Work 'verified-setup'
   Expand-Zip $setup $unpacked
+  Assert-SignedClient $unpacked
   $runtime = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter 'node.exe')
   if ($runtime.Count -ne 1) { throw 'Expected a single Node.js runtime in the installer' }
   Valid-Signature $runtime[0].FullName -Role Node
@@ -182,35 +195,15 @@ if ($Phase -eq 'Inputs') {
   # every 6529 Network change (web/wallet-tables.cjs).
   & node (Join-Path $Repo 'web/wallet-tables.cjs') check (Join-Path $Context 'web/BUILD.json') $Repo
   Check-Exit 'compare the bundled website 6529 Network table with the host copy'
-  # The release job supplies the signed RC2 installer. Verify the complete
-  # package and both pinned Core programs before reusing them.
-  $baseline = Get-Asset '6529-Desktop_0.1.0-rc.2_windows-x64-setup.exe'
-  if ((Get-FileHash $baseline -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6ca8ee99fb899c7a62c94bc56bca0c66293cd452dae9ae2368790ae021171a09') { throw 'Baseline installer checksum mismatch' }
-  Valid-Signature $baseline
-  $extract = Join-Path $Work 'baseline'
-  Expand-Zip $baseline $extract
+  # Keep the archive, checkout and Cargo output outside the transferred context.
+  $clientBuild = Join-Path $Work 'client-build'
+  $env:DESKTOP_CLIENT_BUILD = $clientBuild
+  Run-Bash 'bash engine/build-reviewed.sh "$(cygpath -u "$DESKTOP_CLIENT_BUILD")"'
   $engineDir = Join-Path $Context 'engine'
-  New-Item -ItemType Directory -Force $engineDir | Out-Null
-  $engineHashes = @{
-    'c6529.exe' = '74991124fdfbc7c4409b9135e3ec825d1733bf8bb22d24cd2dc4999b0c1b930d'
-    'client-signer.exe' = '1919b15037dbc6dd0e839a5ab20e3e92e1ce74e650207de60061c6c795adb68f'
+  New-Item -ItemType Directory $engineDir | Out-Null
+  foreach ($name in 'ENGINE.built', 'c6529.exe', 'client-signer.exe') {
+    Copy-Item -LiteralPath (Join-Path $clientBuild $name) -Destination $engineDir
   }
-  foreach ($name in $engineHashes.Keys) {
-    $found = @(Get-ChildItem $extract -Recurse -File -Filter $name)
-    if ($found.Count -ne 1) { throw "Expected exactly one $name" }
-    if ((Get-FileHash $found[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $engineHashes[$name]) { throw "Engine hash mismatch: $name" }
-    Valid-Signature $found[0].FullName
-    Copy-Item $found[0].FullName (Join-Path $engineDir $name)
-  }
-  if ((& (Join-Path $engineDir 'c6529.exe') --version) -ne "c6529 ${EngineVersion}+g$($EngineCommit.Substring(0, 12))") { throw 'Engine version mismatch' }
-  if ((& (Join-Path $engineDir 'client-signer.exe') --version) -ne "client-signer $EngineVersion") { throw 'Signer version mismatch' }
-  $engineStamp = @(
-    "commit=$EngineCommit"
-    "version=$EngineVersion"
-    "sha256.c6529.exe=$($engineHashes['c6529.exe'])"
-    "sha256.client-signer.exe=$($engineHashes['client-signer.exe'])"
-  )
-  [IO.File]::WriteAllText((Join-Path $engineDir 'ENGINE.built'), ($engineStamp -join "`n") + "`n", [Text.Encoding]::ASCII)
   $env:RELEASE_CONTEXT = $Context
   Package-Environment $Context
   Run-Bash @'
@@ -257,6 +250,7 @@ Expand-Zip (Get-Asset 'windows-app-signed.zip') $appSigned
 $factsPath = Join-Path $appSigned 'build-info.json'
 $facts = Get-Content $factsPath -Raw | ConvertFrom-Json
 Assert-ReleaseFacts $facts $facts.web_bundle.windows
+Assert-SignedClient (Join-Path $appSigned 'windows/engine')
 $actualTree = & python -I (Join-Path $Repo 'packaging/signing/build_info.py') tree-hash (Join-Path $Context 'web')
 Check-Exit 'context tree verification'
 if (($actualTree -split '\s+')[0] -ne $facts.web_bundle.windows.tree_sha256) { throw 'Restored web tree differs from the signed build provenance' }

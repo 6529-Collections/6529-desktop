@@ -59,6 +59,12 @@ jobs:
           package-manager-cache: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+      - name: Check the Client decision and run both programs
+        working-directory: .
+        run: |
+          python3 -IB packaging/test_client_review.py
+          bash engine/build-reviewed.sh "$RUNNER_TEMP/client" --candidate
+          python3 -IB packaging/test_client_pair.py "$RUNNER_TEMP/client"
       - name: Test the shared updater and AppImage recovery
         working-directory: crates/updater-6529
         env:
