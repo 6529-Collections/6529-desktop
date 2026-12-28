@@ -948,6 +948,7 @@ mod auto {
   #[tauri::command]
   pub async fn updater_set_settings(
     app: AppHandle,
+    locale: Option<String>,
     check: Option<bool>,
     auto: Option<bool>,
   ) -> Result<Value, String> {
@@ -964,7 +965,7 @@ mod auto {
           {
             return true;
           }
-          crate::bridge::confirmation::ask(&app, message)
+          crate::bridge::confirmation::ask(&app, message, locale.as_deref())
         },
         || with_updater(&app, |u| u.set_switches(check, auto)).ok_or("no data folder")?,
       )?;

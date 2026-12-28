@@ -1,6 +1,6 @@
 :root { color-scheme: dark; }
 html, body { margin: 0; height: 100%; background: #131316; color: #e6e6ea; font: 15px/1.5 system-ui, sans-serif; }
-main { max-width: 40rem; margin: 0 auto; padding: 18vh 1.5rem 2rem; }
+main { max-width: 40rem; margin: 0 auto; padding: max(18vh, calc(var(--desktop-titlebar-height, 34px) + 1rem)) 1.5rem 2rem; overflow-wrap: anywhere; }
 #logs { overflow-wrap: anywhere; }
 #logs h2 { font-size: 1rem; }
 #logs ul { padding-inline-start: 1.25rem; }
@@ -23,4 +23,6 @@ html[data-desktop-titlebar="native"] .titlebar { display: none; }
 html[data-desktop-focused="false"] .titlebar-name { color: #5d5d5d; }
 summary, button { cursor: pointer; }
 textarea { box-sizing: border-box; width: 100%; margin: 0.5rem 0; padding: 0.75rem; }
-button { padding: 0.5rem 0.75rem; }
+button { padding: 0.5rem 0.75rem; max-width: 100%; overflow-wrap: anywhere; }
+#beta { color: #b8b8c2; font-size: 0.875rem; }
+code { unicode-bidi: isolate; }
