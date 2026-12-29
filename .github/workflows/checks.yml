@@ -53,7 +53,7 @@ jobs:
         run: node --test tests/bridge/*.test.mjs tests/parity/classify.test.mjs
       - name: Web build script tests
         working-directory: .
-        run: node --test web/production-env.test.mjs web/wallet-tables.test.mjs web/server.test.mjs web/build-source.test.mjs
+        run: node --test web/production-env.test.mjs web/wallet-tables.test.mjs web/server.test.mjs web/build-source.test.mjs web/build-web-main.test.mjs
       - name: Production network pin check (packaging/lib.sh)
         working-directory: .
         run: bash packaging/test-network-pin.sh

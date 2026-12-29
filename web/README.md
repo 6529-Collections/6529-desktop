@@ -36,7 +36,7 @@ user sees.
 Run these commands from the repository root with Node.js.
 
 ```sh
-node --test web/production-env.test.mjs web/wallet-tables.test.mjs web/build-source.test.mjs
+node --test web/production-env.test.mjs web/wallet-tables.test.mjs web/build-source.test.mjs web/build-web-main.test.mjs
 node --test web/server.test.mjs
 ```
 
