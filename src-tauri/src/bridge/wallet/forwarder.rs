@@ -281,7 +281,8 @@ fn verdict_response(verdict: Verdict, hash: &[u8; 32]) -> BridgeResponse {
     transaction_hash: transaction_hash.clone(),
   };
   match verdict {
-    Verdict::Verified => BridgeResponse::Ok(transaction_hash.clone()),
+    // Return the submitted hash. The site tracks execution and finality.
+    Verdict::Matched => BridgeResponse::Ok(transaction_hash.clone()),
     Verdict::Mismatch => unconfirmed(BridgeCode::Failed, "transaction-mismatch"),
     Verdict::NotVisible => unconfirmed(BridgeCode::Unverified, "transaction-not-visible"),
     Verdict::RpcUnavailable => unconfirmed(BridgeCode::Unverified, "rpc-unavailable"),
@@ -961,7 +962,7 @@ impl Forwarder {
           {
             let mut inner = inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(at) = inner.late.iter().position(|l| l.id_hash == id_hash) {
-              if verdict == Verdict::Verified {
+              if verdict == Verdict::Matched {
                 // Once: a later link for the same id is a duplicate.
                 inner.late.remove(at);
                 if let Some(f) = inner.finished.iter_mut().find(|f| f.id_hash == id_hash) {

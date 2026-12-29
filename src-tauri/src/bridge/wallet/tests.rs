@@ -3194,9 +3194,9 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
-fn transaction_round_trip_is_verified_before_success() {
+fn transaction_round_trip_returns_the_hash_after_a_match() {
   let (s, verifier) = tx_setup(
-    Verdict::Verified,
+    Verdict::Matched,
     Duration::from_millis(contract::TX_REQUEST_TTL_MS),
   );
   let input = top_up("0xe7f3e1c8fd4a000");
@@ -3312,7 +3312,7 @@ fn unverified_and_mismatched_hashes_are_never_success() {
 
 #[test]
 fn a_transaction_answer_must_be_a_hash_and_a_signature_answer_a_signature() {
-  let (s, verifier) = tx_setup(Verdict::Verified, Duration::from_secs(60));
+  let (s, verifier) = tx_setup(Verdict::Matched, Duration::from_secs(60));
   let handle = start(&s, top_up("0x1"));
   let id = browser_reads(&wait_opened(&s, 1))["id"]
     .as_str()
@@ -3351,7 +3351,7 @@ fn a_transaction_answer_must_be_a_hash_and_a_signature_answer_a_signature() {
 #[cfg(feature = "auto-install")]
 #[test]
 fn a_late_transaction_blocks_restart_until_both_saves_finish() {
-  let (s, verifier) = tx_setup(Verdict::Verified, Duration::from_secs(60));
+  let (s, verifier) = tx_setup(Verdict::Matched, Duration::from_secs(60));
   let handle = start(&s, top_up("0x1"));
   let id = browser_reads(&wait_opened(&s, 1))["id"]
     .as_str()
@@ -3382,7 +3382,7 @@ fn a_late_transaction_blocks_restart_until_both_saves_finish() {
 
 #[test]
 fn a_late_transaction_hash_is_checked_and_reported_as_an_event() {
-  let (s, verifier) = tx_setup(Verdict::Verified, Duration::from_millis(300));
+  let (s, verifier) = tx_setup(Verdict::Matched, Duration::from_millis(300));
   let handle = start(&s, top_up("0x1"));
   let id = browser_reads(&wait_opened(&s, 1))["id"]
     .as_str()
@@ -3518,7 +3518,7 @@ fn a_new_page_after_sign_out_cannot_receive_the_old_profiles_result() {
 
 #[test]
 fn transaction_flows_leak_no_secret() {
-  let (s, _) = tx_setup(Verdict::Verified, Duration::from_millis(300));
+  let (s, _) = tx_setup(Verdict::Matched, Duration::from_millis(300));
   let handle = start(&s, top_up("0x1"));
   let url = wait_opened(&s, 1);
   let id = browser_reads(&url)["id"].as_str().unwrap().to_owned();
@@ -3632,7 +3632,7 @@ fn a_failed_late_hash_does_not_hide_a_real_one() {
     "transaction-mismatch"
   );
   assert_eq!(s.fwd.test_late_count(), 1);
-  *verifier.verdict.lock().unwrap() = Verdict::Verified;
+  *verifier.verdict.lock().unwrap() = Verdict::Matched;
   assert_eq!(
     s.fwd.receive_return(&answer_hash(&id, &[3; 32])),
     ReturnOutcome::LateTransaction
@@ -3654,7 +3654,7 @@ fn a_failed_late_hash_does_not_hide_a_real_one() {
 /// dropped as a duplicate.
 #[test]
 fn a_hash_after_a_failure_answer_is_reported_late() {
-  let (s, _verifier) = tx_setup(Verdict::Verified, Duration::from_secs(30));
+  let (s, _verifier) = tx_setup(Verdict::Matched, Duration::from_secs(30));
   let handle = start(&s, top_up("0x1"));
   let id = browser_reads(&wait_opened(&s, 1))["id"]
     .as_str()
