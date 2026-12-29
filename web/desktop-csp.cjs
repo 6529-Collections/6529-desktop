@@ -148,6 +148,7 @@ function connectionSources(runtime, uploadOrigins) {
     "https://d3lqz0a4bldqgf.cloudfront.net", "https://rpc.walletconnect.com",
     "https://rpc.walletconnect.org", "wss://relay.walletconnect.org",
     "wss://relay.walletconnect.com", "https://cloudflare-eth.com",
+    "https://wave-peer.6529.io/v1/view", "wss://wave-peer.6529.io/v1/relay",
     ...uploadSources(uploadOrigins),
   ]);
   for (const name of [

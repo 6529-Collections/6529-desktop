@@ -68,7 +68,10 @@ const nativeAuth = Object.freeze({
     return call("native_auth_session_refresh", { request: request });
   },
   createConnectionShare: function (request) {
-    return call("native_auth_connection_share", { request: request });
+    return call("native_auth_connection_share", {
+      request: request,
+      locale: desktopLocale(window.document?.documentElement?.lang),
+    });
   },
   // Keep the method name for compatibility with the Electron bridge.
   createLegacyDesktopConnectionShare: function () {

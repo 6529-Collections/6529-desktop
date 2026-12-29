@@ -55,6 +55,12 @@ foreach ($n in 1..4) {
       }
     }
   }
+  # Exercise the first installation without a Client, then upgrade to the reviewed pair.
+  if ($n -gt 1) {
+    foreach ($file in 'c6529.exe','client-signer.exe') {
+      $config.bundle.resources["target/qualification/$file"] = "engine/$file"
+    }
+  }
   $json = Join-Path $lab 'tauri.qualification.json'
   $config | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 $json
   node node_modules/@tauri-apps/cli/tauri.js build --debug --ci --bundles nsis --features rehearsal --config $json
@@ -109,6 +115,15 @@ function Invoke-Package([int]$n) {
   if ($n -eq 1) {
     python -IB "$PSScriptRoot/probe.py" $dest
     if ($LASTEXITCODE) { throw 'Installed Node preflight failed' }
+  } else {
+    foreach ($file in 'c6529.exe','client-signer.exe') {
+      $expected = (Get-FileHash -LiteralPath "src-tauri/target/qualification/$file").Hash
+      if ((Get-FileHash -LiteralPath "$dest/engine/$file").Hash -cne $expected) {
+        throw "Installed $file differs from the reviewed build"
+      }
+    }
+    python -IB packaging/test_client_pair.py "$dest/engine"
+    if ($LASTEXITCODE) { throw 'Installed Client check failed' }
   }
 }
 function Test-Launch([int]$n, [bool]$before, [bool]$after) {
@@ -196,4 +211,4 @@ while ((Get-Date) -lt $deadline -and ((Test-Path $exe) -or (Test-Path $uninstall
 }
 if ((Test-Path $exe) -or (Test-Path $uninstallKey) -or (Test-Path $stage)) { throw 'Uninstall left staging or the application' }
 if ($buildDifferences.Count) { throw "Unexpected difference between build and package for $buildDifferences" }
-Write-Host 'Manual NSIS replacement and recovery passed. Automatic signed installation and Core were not exercised.'
+Write-Host 'Manual NSIS replacement and recovery passed with the reviewed Client. The installers were unsigned.'

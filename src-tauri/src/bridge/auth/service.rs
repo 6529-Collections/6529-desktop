@@ -297,7 +297,7 @@ impl NativeAuth {
   pub fn create_connection_share(
     &self,
     request: &Value,
-    confirm: impl FnOnce(String) -> bool,
+    confirm: impl FnOnce(crate::bridge::confirmation::Prompt) -> bool,
   ) -> AuthResult<Value> {
     let req = c::parse_share_request(request)?;
     let _sharing = self
@@ -315,18 +315,16 @@ impl NativeAuth {
 
     // Use only the selected profile and fixed labels in the native dialog.
     // Do not hold the profile or session lock while the user decides.
-    let question = match req.target_client_type.as_str() {
-      c::DESKTOP => "Create a sign-in code for another computer?",
-      c::NATIVE => "Create a sign-in code for a mobile device?",
+    let computer = match req.target_client_type.as_str() {
+      c::DESKTOP => true,
+      c::NATIVE => false,
       _ => return Err(msg::INVALID_SHARE_REQUEST.into()),
     };
-    let warning = if req.encrypted_device_setup.is_some() {
-      "Anyone with the code can sign in to this account. \
-       This also shares your encrypted device setup. Only continue for your own device."
-    } else {
-      "Anyone with the code can sign in to this account. Only continue for your own device."
-    };
-    if !confirm(format!("{question}\n\nAccount\n{address}\n\n{warning}")) {
+    if !confirm(crate::bridge::confirmation::Prompt::Share {
+      computer,
+      address: address.clone(),
+      encrypted: req.encrypted_device_setup.is_some(),
+    }) {
       return Err("Connection sharing canceled".into());
     }
     let response = self.with_source_proof(req.source.as_ref(), |source| {

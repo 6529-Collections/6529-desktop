@@ -34,6 +34,15 @@ jobs:
         shell: bash
         working-directory: src-tauri
     steps:
+      # Check the live ID before checkout. Keep the job token out of Client builds.
+      - name: Verify the public Client repository
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --hostname github.com repos/6529-Collections/6529-client |
+            jq -e '.id == 1515555334 and .full_name == "6529-Collections/6529-client" and
+              .private == false and .archived == false and .default_branch == "main"' >/dev/null
       - name: Keep source line endings stable
         working-directory: .
         run: git config --global core.autocrlf false
@@ -59,6 +68,12 @@ jobs:
           package-manager-cache: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+      - name: Check the Client decision and run both programs
+        working-directory: .
+        run: |
+          python3 -IB packaging/test_client_review.py
+          bash engine/build-reviewed.sh "$RUNNER_TEMP/client" --candidate
+          python3 -IB packaging/test_client_pair.py "$RUNNER_TEMP/client"
       - name: Test the shared updater and AppImage recovery
         working-directory: crates/updater-6529
         env:

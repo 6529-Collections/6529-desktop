@@ -40,6 +40,14 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+      - name: Check the Client decision and run both programs
+        working-directory: .
+        run: |
+          . packaging/lib.sh
+          "$(find_python)" -IB packaging/test_client_review.py
+          client="$(mktemp -d)/pair"
+          bash engine/build-reviewed.sh "$client" --candidate
+          "$(find_python)" -IB packaging/test_client_pair.py "$(native_path "$client")"
       - name: Bridge script tests
         working-directory: .
         run: node --test tests/bridge/*.test.mjs tests/parity/classify.test.mjs

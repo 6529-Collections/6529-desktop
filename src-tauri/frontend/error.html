@@ -5,10 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>6529 Desktop</title>
 <link rel="stylesheet" href="shell.css">
+<script src="startup-text.js" defer></script>
+<script src="startup.js" defer></script>
 <script src="error.js" defer></script>
 </head>
 <body>
-<header class="titlebar" data-desktop-drag-region><span class="titlebar-name">6529 Desktop</span></header>
+<header class="titlebar" data-desktop-drag-region><span class="titlebar-name" dir="ltr">6529 Desktop</span></header>
 <main>
 <h1>6529 Desktop could not start</h1>
 <p hidden>The built-in web server did not start. Restart the app. If this keeps happening, check web-server.log in the app log folder. Remove personal details, local paths and account data from any excerpt before sharing it with the 6529 team.</p>
@@ -16,19 +18,21 @@
 <section id="logs" hidden>
 <h2>Where to find web-server.log</h2>
 <ul>
-<li>Windows <code>%LOCALAPPDATA%\io.6529.desktop\logs</code></li>
-<li>macOS <code>~/Library/Logs/io.6529.desktop</code></li>
-<li>Linux <code>~/.local/share/io.6529.desktop/logs</code> or <code>$XDG_DATA_HOME/io.6529.desktop/logs</code> if you set that variable.</li>
+<li>Windows <code dir="ltr">%LOCALAPPDATA%\io.6529.desktop\logs</code></li>
+<li>macOS <code dir="ltr">~/Library/Logs/io.6529.desktop</code></li>
+<li>Linux <span id="linuxPaths"><code dir="ltr" id="primary">~/.local/share/io.6529.desktop/logs</code> by default. If you set XDG_DATA_HOME, use <code dir="ltr" id="xdg">$XDG_DATA_HOME/io.6529.desktop/logs</code> instead.</span></li>
 </ul>
 </section>
 <details hidden>
 <summary>Prepare a log excerpt to share</summary>
 <p>Paste only the lines you need. This tool runs locally. Review the result for names, account details, and other private information before copying it.</p>
 <label for="excerpt">Log excerpt</label>
-<textarea id="excerpt" rows="6" maxlength="65536" spellcheck="false" autocomplete="off"></textarea>
+<textarea dir="auto" id="excerpt" rows="6" maxlength="65536" spellcheck="false" autocomplete="off"></textarea>
 <button id="redact" type="button">Remove common personal details</button>
 <p id="review" role="status"></p>
 </details>
+<p id="beta" hidden></p>
+<button id="switch" type="button" hidden></button>
 </main>
 </body>
 </html>

@@ -81,6 +81,13 @@ find_python() {
   return 0
 }
 
+check_client_review() {
+  local py
+  py="$(find_python)"
+  [ -n "$py" ] || die "the Client review needs Python 3.8 or later"
+  "$py" -IB "$(native_path "$pkg_dir/client_review.py")" "$@" || die "Client review failed"
+}
+
 # The web bundle: server.js plus the Next build, and BUILD.json from web/.
 check_web() { # <dir>
   local layout
@@ -134,6 +141,13 @@ check_sharp_version() { # <web dir>
   want="$(pin_value "$pkg_dir/sharp.pin" sharp)"
   have="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$pkg" | head -n 1)"
   [ "$have" = "$want" ] || die "web bundle has sharp $have, packaging/sharp.pin expects $want"
+}
+
+check_client_pair() { # <directory with both Client programs>
+  local py
+  py="$(find_python)"
+  [ -n "$py" ] || die "the Client check needs Python 3.8 or later"
+  "$py" -IB "$(native_path "$pkg_dir/test_client_pair.py")" "$(native_path "$1")" || die "Client check failed"
 }
 
 # 6529 Core binaries built by engine/build-engine.sh at the pinned commit.

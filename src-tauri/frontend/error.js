@@ -9,12 +9,16 @@ const recovery = new Map([
   ["?busy", "Another program is using the connection 6529 Desktop needs. Nothing has been deleted. Check web-server.log for the port number. Close that program or restart your computer, then open 6529 Desktop again."],
   ["?reserved", "Your computer won't let 6529 Desktop use its saved port. Restart your computer, then open 6529 Desktop again."],
 ]);
-const message = recovery.get(window.location.search);
+const code = window.location.search;
+const message = recovery.has(code)
+  ? window.startupText?.[code.slice(1)] || recovery.get(code)
+  : undefined;
 if (!message || window.location.search === "?busy") {
   document.getElementById("logs").hidden = false;
 }
 if (message) {
   const detail = document.getElementById("detail");
+  window.recoveryKey = code.slice(1);
   detail.textContent = message;
   detail.hidden = false;
 } else {
@@ -29,7 +33,7 @@ if (message) {
       .replace(/\b0x[a-f0-9]{40,}\b/gi, "[address or ID]")
       .replace(/[^\s@]{1,128}@[^\s@]+/g, "[email]")
       .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "[IP]");
-    document.getElementById("review").textContent = "Check the remaining text before sharing it.";
+    document.getElementById("review").textContent = window.startupText?.review || "Check the remaining text before sharing it.";
     excerpt.focus();
   });
 }

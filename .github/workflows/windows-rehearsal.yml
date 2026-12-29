@@ -5,6 +5,10 @@ on:
       - 'crates/**'
       - 'src-tauri/**'
       - 'packaging/windows/**'
+      - 'engine/**'
+      - 'packaging/client_review.py'
+      - 'packaging/test_client_pair.py'
+      - 'packaging/linux/release-inputs.pin'
       - 'packaging/lib.sh'
       - 'packaging/node.pin'
       - 'dev/fake-web/**'
@@ -53,5 +57,12 @@ jobs:
           runtime="$(fetch_node win-x64 "$dir/cache")"
           check_node "$runtime"
           cp "$runtime" "$dir/node.exe"
+      - name: Build the reviewed Client for the upgrade installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          pair="$(mktemp -d)/pair"
+          bash engine/build-reviewed.sh "$pair" --candidate
+          cp "$pair/c6529.exe" "$pair/client-signer.exe" src-tauri/target/qualification/
       - name: Check NSIS upgrades, a failed start and manual recovery with the sample site
         run: ./packaging/windows/qualify.ps1

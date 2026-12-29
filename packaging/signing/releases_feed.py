@@ -790,6 +790,17 @@ def release_entry(release_dir, version, notes, channel, severity, reason, notes_
     files.sort(key=lambda f: f["name"])
     if not any(f["name"] == "release.json" for f in files):
         die("SHA256SUMS does not list release.json")
+    if not test_key and not REHEARSAL_MODE:
+        # Use the very bytes that identify the release and the installers we just checked.
+        manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+        if any(f["name"] == "release.json" and f["sha256"] != manifest_hash for f in files):
+            die("release.json changed during verification")
+        installers = [f for f in files if f["name"] not in ("release.json", "SHA256SUMS")]
+        entry = json.dumps({"manifest": manifest_bytes.decode("utf-8"), "installers": installers}).encode()
+        review = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "client_review.py")
+        result = subprocess.run([sys.executable, "-IB", review, "--public", "--release"], input=entry)
+        if result.returncode:
+            die("Client review failed for this release")
     check_mac_names(version, files)
     return {
         "version": version,

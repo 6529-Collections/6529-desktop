@@ -6,31 +6,15 @@ pub(super) fn apply(
   pending: &Mutex<()>,
   check: Option<bool>,
   auto: Option<bool>,
-  confirm: impl FnOnce(String) -> bool,
+  confirm: impl FnOnce(crate::bridge::confirmation::Prompt) -> bool,
   save: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
   let _guard = pending
     .try_lock()
     .map_err(|_| "Could not start another update settings change.")?;
-  if check == Some(false) || auto == Some(false) {
-    let message = format!(
-      "Change update settings in 6529 Desktop?\n\n{}\n{}\n\n\
-       Desktop will no longer install updates automatically. \
-       You’ll need to install security updates yourself.",
-      match check {
-        Some(false) => "Turn off “Check for new releases”.",
-        Some(true) => "Turn on “Check for new releases”.",
-        None => "Leave “Check for new releases” unchanged.",
-      },
-      match auto {
-        Some(false) => "Turn off “Install updates automatically”.",
-        Some(true) => "Turn on “Install updates automatically”.",
-        None => "Leave “Install updates automatically” unchanged.",
-      },
-    );
-    if !confirm(message) {
-      return Err("Update settings unchanged.".into());
-    }
+  let disabling = check == Some(false) || auto == Some(false);
+  if disabling && !confirm(crate::bridge::confirmation::Prompt::Update { check, auto }) {
+    return Err("Update settings unchanged.".into());
   }
   save()
 }
@@ -53,7 +37,8 @@ mod tests {
         &Mutex::new(()),
         check,
         auto,
-        |message| {
+        |prompt| {
+          let message = prompt.text(None);
           asked = true;
           for (label, value) in [
             ("Check for new releases", check),
@@ -103,7 +88,8 @@ mod tests {
       &Mutex::new(()),
       Some(true),
       Some(false),
-      |message| {
+      |prompt| {
+        let message = prompt.text(None);
         assert!(message.contains("Turn on “Check for new releases”."));
         assert!(message.contains("Turn off “Install updates automatically”."));
         true
@@ -124,7 +110,8 @@ mod tests {
       &pending,
       Some(false),
       Some(false),
-      |message| {
+      |prompt| {
+        let message = prompt.text(None);
         assert!(message.contains("Turn off “Check for new releases”."));
         assert!(message.contains("Turn off “Install updates automatically”."));
         let other = apply(

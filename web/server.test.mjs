@@ -425,6 +425,23 @@ function assembledPolicy(t, uploadOrigins) {
   return JSON.parse(JSON.stringify(profile));
 }
 
+test("standalone Wave pages allow the peer view and relay at their exact paths", (t) => {
+  const profile = assembledPolicy(t);
+  const makePolicy = () => desktopCsp.forRequest({ url: "/waves/example", headers: {} }, profile);
+  const expected = ["https://wave-peer.6529.io/v1/view", "wss://wave-peer.6529.io/v1/relay"];
+  for (const original of [sitePolicy, undefined]) {
+    const sources = connectSrc(makePolicy()(original, 200));
+    assert.deepEqual(sources.filter((item) => item.includes("wave-peer.6529.io")), expected);
+    for (const source of ["https:", "wss:", "*", "https://*.6529.io", "wss://*.6529.io"]) {
+      assert.ok(!sources.includes(source), source);
+    }
+  }
+  const restricted = "connect-src 'none'";
+  const policies = makePolicy()(restricted, 200);
+  assert.equal(policies[0], restricted);
+  assert.ok(expected.every((source) => connectSrc(policies[1]).includes(source)));
+});
+
 test("standalone CSP uses seven startup hashes and each page's own static data", (t) => {
   const profile = assembledPolicy(t);
   assert.equal(profile.startup.length, 7);

@@ -378,6 +378,12 @@ channel=$("$py" -I -c 'import json, sys
 print(json.load(open(sys.argv[1], encoding="utf-8")).get("update_channel") or "")' "$(native_path "$WORK/build-info.json")" | tr -d '\r')
 if [ "$identity" = production ]; then
   case "$channel" in stable | test) ;; *) die "the inputs record no update channel: build them with DESKTOP_UPDATE_CHANNEL=stable or test (docs/release-checklist.md 1.2a)" ;; esac
+  if [ "$dry" -eq 0 ]; then
+    case "$VER" in
+      0.0.900-rehearsal | 0.0.900-rehearsal.*) ;;
+      *) check_client_review --public --facts "$(native_path "$WORK/build-info.json")" ;;
+    esac
+  fi
 fi
 grep -q '"nsis/uninstall.exe"' "$WORK/build-info.json" || die "the Windows inputs have no uninstaller (nsis/uninstall.exe): build them again with this checkout's build-windows.sh --signing-inputs"
 log "  version $VER, $identity ($(fact identifier)), update channel ${channel:-none}, desktop $(fact desktop_commit), engine $(fact engine.commit), node $(fact node.version)"

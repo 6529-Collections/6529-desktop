@@ -11,7 +11,7 @@ const read = (file) =>
   readFileSync(new URL(`../../src-tauri/bridge-js/${file}`, import.meta.url), "utf8");
 // The files the gate depends on, in build order (build_support/bridge_script.rs
 // wraps each in its own try block inside one function).
-const FILES = ["00-core.js", "21-api-info-external.js", "22-nav.js", "30-deeplinks.js"];
+const FILES = ["00-core.js", "01-link-text.js", "02-page-locale.js", "21-api-info-external.js", "22-nav.js", "30-deeplinks.js"];
 
 /**
  * A page with the bridge loaded over a fake Tauri IPC. `failListen(event)`
@@ -113,10 +113,20 @@ test("external links share one temporary notice and do not retry automatically",
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, 5000);
   const notice = notices[0];
-  timers[0].fn();
+  timers.shift().fn();
   assert.equal(notice.textContent, "");
   assert.equal(notices.length, 0);
   assert.equal(calls.length, 5);
+
+  document.documentElement = { lang: "he-IL" };
+  window.api.openExternal(url);
+  await tick();
+  timers.shift().fn();
+  assert.equal(notices[0].lang, "he-IL");
+  assert.equal(notices[0].dir, "rtl");
+  assert.match(notices[0].textContent, /[א-ת]/u);
+  timers.shift().fn();
+  assert.equal(notices.length, 0);
 });
 
 test("navigationReady releases links only after both host subscriptions exist", async () => {
