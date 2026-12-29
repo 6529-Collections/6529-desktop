@@ -10,7 +10,7 @@ For an incoming app link, [the deep link handler](../src-tauri/src/deeplink.rs) 
 
 ## Embedded pages
 
-The [standalone Desktop policy](../web/desktop-csp.cjs) keeps the HTTPS sources listed in the website’s `frame-src` directive. It excludes the local app origin. Without an HTTPS source, it sets `frame-src 'none'`. A route can restrict frames further. Keep untrusted inline documents in a sandbox without same-origin access.
+The [standalone Desktop policy](../web/desktop-csp.cjs) keeps the HTTPS sources listed in the website’s `frame-src` directive. It excludes the local app origin. Assembly stops if the website omits `frame-src`. Desktop does not inherit frame permissions from `child-src` or `default-src`. Without an HTTPS source, it sets `frame-src 'none'`. A route can restrict frames further. Keep untrusted inline documents in a sandbox without same-origin access.
 
 On Linux, WebKitGTK can report a navigation before it identifies the target frame. Desktop allows the navigation check for `data:`, `blob:` and `about:srcdoc` only when the [response guard](../src-tauri/src/window.rs) is ready. The guard blocks those destinations in the main frame. The content policy still applies to embedded pages.
 

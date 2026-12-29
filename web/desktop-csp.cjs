@@ -170,6 +170,9 @@ function connectionSources(runtime, uploadOrigins) {
 // Assembly only. The website provides parse5. No script text from a live
 // response, request or public upload enters the manifest.
 function buildProfile(appDir, parse, runtime, site, apiDir, uploadOrigins) {
+  if (!frameDirective(site)) {
+    throw new Error("Review the website frame-src directive before Desktop assembly");
+  }
   const routes = Object.create(null);
   let startup;
   let bootstrap;
@@ -193,11 +196,14 @@ function buildProfile(appDir, parse, runtime, site, apiDir, uploadOrigins) {
   return { site, startup, routes, docsAliases, connect: connectionSources(runtime, uploadOrigins) };
 }
 
+function frameDirective(site) {
+  return site.split(";").find((part) => /^\s*frame-src(?:\s|$)/i.test(part));
+}
+
 // Only the bundled site's explicit HTTPS providers can serve framed pages.
 // The local HTTP origin also has native commands, so omit the site's 'self'.
 function frameSources(site) {
-  const directive = site.split(";").find((part) => /^\s*frame-src(?:\s|$)/i.test(part));
-  const allowed = (directive || "").trim().split(/\s+/).slice(1)
+  const allowed = (frameDirective(site) || "").trim().split(/\s+/).slice(1)
     .filter((source) => /^https:\/\//i.test(source));
   return allowed.length ? allowed.join(" ") : "'none'";
 }
