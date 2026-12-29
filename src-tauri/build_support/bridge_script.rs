@@ -6,13 +6,14 @@
 //
 // Output shape:
 //
-//   (function () {
+//   (function (appPort) {
 //     "use strict";
 //     if (<a frame, not the top-level document>) return;
 //     if (<not the app origin>) return;
 //     try { <00-core.js> } catch (e) { console.error(...) }
 //     try { <10-....js>  } catch (e) { console.error(...) }
-//   })();
+//   })
+// The host calls this function with the selected port before the page loads.
 //
 // The frame check comes first: the bridge belongs to the main window's
 // top-level document only (docs/frames.md). WebView2 runs initialization
@@ -42,14 +43,14 @@ pub fn read_bridge_dir(dir: &std::path::Path) -> std::io::Result<Vec<(String, St
 }
 
 /// Concatenates `(file name, source)` pairs, in the order given, into one
-/// self-contained initialization script.
+/// function that takes the selected port as a string.
 pub fn concat_bridge_sources(files: &[(String, String)]) -> String {
   let mut out = String::from(
     "// 6529 Desktop bridge. Generated at build time from bridge-js/*.js; do not edit.\n\
-     (function () {\n\
+     (function (appPort) {\n\
      \"use strict\";\n\
      if (window.top !== window.self) return;\n\
-     if (window.location.protocol !== \"http:\" || window.location.hostname !== \"localhost\") return;\n",
+     if (window.location.protocol !== \"http:\" || window.location.hostname !== \"localhost\" || window.location.port !== appPort) return;\n",
   );
   for (name, source) in files {
     let label = name.replace(['\\', '"', '\n', '\r'], "_");
@@ -59,6 +60,6 @@ pub fn concat_bridge_sources(files: &[(String, String)]) -> String {
       "\n}} catch (e) {{\n  console.error(\"[6529 Desktop] bridge-js/{label} failed\", e);\n}}\n"
     ));
   }
-  out.push_str("})();\n");
+  out.push_str("})");
   out
 }

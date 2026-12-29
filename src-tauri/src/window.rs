@@ -279,7 +279,7 @@ pub fn build_main_window(
     .disable_drag_drop_handler()
     // Main frame only (WKUserScript forMainFrameOnly). WebView2 injects it
     // into every frame regardless; the script itself returns in frames.
-    .initialization_script(bridge::INIT_SCRIPT)
+    .initialization_script(bridge::init_script(port))
     // Top-level navigations only (see the module comment).
     .on_navigation(move |url| {
       if is_app_url(url, port) || is_builtin_url(url) {
