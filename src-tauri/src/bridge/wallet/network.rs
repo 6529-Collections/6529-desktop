@@ -815,6 +815,7 @@ fn address_word(address: &Address) -> [u8; 32] {
 }
 
 struct Header {
+  rule_version: u128,
   principal: [u8; 32],
   nonce_lane: u128,
   not_before: u128,
@@ -830,7 +831,7 @@ fn read_header(
   principal_zero: Option<bool>,
 ) -> Checked<Header> {
   let get = |k: &str| header.get(k);
-  uint(get("ruleVersion"), 32)?;
+  let rule_version = uint(get("ruleVersion"), 32)?;
   let principal = word(get("principal"))?;
   let not_before = uint(get("notBefore"), 64)?;
   let expires_at = uint(get("expiresAt"), 64)?;
@@ -854,6 +855,7 @@ fn read_header(
       && uint(get("tipPerRU"), 128)? == 0,
   )?;
   Ok(Header {
+    rule_version,
     principal,
     nonce_lane,
     not_before,
@@ -871,10 +873,20 @@ fn identity_create(body: &Map<String, Value>) -> Checked<()> {
   )
 }
 
-fn handle_claim(body: &Map<String, Value>) -> Checked<()> {
+fn claim_name(value: &str, rule_version: u128) -> bool {
+  is_handle(value)
+    || (rule_version >= 21
+      && value
+        .strip_prefix("t-")
+        .is_some_and(|suffix| (8..=13).contains(&suffix.len()) && is_handle(suffix)))
+}
+
+fn handle_claim(body: &Map<String, Value>, rule_version: u128) -> Checked<()> {
   let handle = text(body.get("handle"))?;
   let current = text(body.get("expectedCurrent"))?;
-  ensure(is_handle(handle) && (current.is_empty() || is_handle(current)))
+  ensure(
+    claim_name(handle, rule_version) && (current.is_empty() || claim_name(current, rule_version)),
+  )
 }
 
 fn profile_replace(body: &Map<String, Value>) -> Checked<()> {
@@ -1572,7 +1584,7 @@ fn check_body(
 ) -> Checked<()> {
   match operation {
     "IdentityCreate" => identity_create(body),
-    "HandleClaim" => handle_claim(body),
+    "HandleClaim" => handle_claim(body, header.rule_version),
     "ProfileReplace" => profile_replace(body),
     "RatingSet" => rating_set(body, &header.principal),
     "CapabilityGrant" => capability_grant(body, header),
@@ -1664,6 +1676,23 @@ mod tests {
     assert_eq!(category_id("Art"), category_id("art"));
     assert_ne!(category_id("Art"), category_id("Music"));
     assert!(is_handle("punk6529") && !is_handle("ab") && !is_handle("Punk"));
+    assert!(claim_name("ordinary", 20));
+    assert!(!claim_name("t-riverbot", 20));
+    assert!(claim_name("t-riverbot", 21));
+    assert!(claim_name("t-1234567890123", 21));
+    for bad in [
+      "T-riverbot",
+      "t-1234567",
+      "t-12345678901234",
+      "t-river-bot",
+      "x-riverbot",
+    ] {
+      assert!(!claim_name(bad, 21));
+    }
+    let rename = json!({"handle":"ordinary", "expectedCurrent":"t-riverbot"});
+    let body = rename.as_object().unwrap();
+    assert!(handle_claim(body, 20).is_err());
+    assert!(handle_claim(body, 21).is_ok());
     assert!(is_category_name("Art & Design") && !is_category_name(" Art"));
     assert!(!is_category_name("Art  x") && !is_category_name("Art ") && !is_category_name(""));
     assert_eq!(decimal("0", false), Some(0));
