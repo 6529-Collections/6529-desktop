@@ -167,7 +167,8 @@ if [[ "$SKIP_BUILD" != "1" ]]; then
 fi
 
 log "assembling $OUT_DIR"
+# An empty array is an error under set -u on bash 3.2 (macOS).
 node "$WEB_DIR/assemble-web-main.cjs" --web "$WEB_SRC" --out "$OUT_DIR" \
-  --ref "$WEB_REF" --commit "$web_commit" "${upload_options[@]}"
+  --ref "$WEB_REF" --commit "$web_commit" ${upload_options[@]+"${upload_options[@]}"}
 
 log "done in $(( $(date +%s) - started ))s"
