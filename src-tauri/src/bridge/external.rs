@@ -51,7 +51,7 @@ impl Browser {
 }
 
 /// Accepts absolute http(s) URLs with a host, no credentials, within the
-/// length limit. Returns the normalized URL.
+/// length limit. Count the full input before trimming pasted whitespace.
 pub fn validate_external_url(raw: &str) -> Result<Url, String> {
   if raw.len() > MAX_URL_LEN {
     return Err("URL is too long".into());
@@ -751,6 +751,18 @@ mod tests {
         .as_str(),
       "https://6529.io/"
     );
+  }
+
+  #[test]
+  fn pasted_links_count_whitespace_toward_the_byte_limit() {
+    let url = "https://6529.io/";
+    let padded = format!("{url}{}", " ".repeat(MAX_URL_LEN - url.len()));
+    assert_eq!(validate_external_url(&padded).unwrap().as_str(), url);
+    assert_eq!(
+      validate_external_url(&format!(" {padded}")).unwrap_err(),
+      "URL is too long"
+    );
+    assert!(validate_external_url("  https://user@example.com/  ").is_err());
   }
 
   #[test]

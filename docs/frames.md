@@ -8,6 +8,12 @@ Desktop opens the bundled site at the local origin selected for the profile. A l
 
 For an incoming app link, [the deep link handler](../src-tauri/src/deeplink.rs) decides which component receives it. A [wallet response](wallet-forwarding.md) goes to the pending wallet request.
 
+## Embedded pages
+
+The [standalone Desktop policy](../web/desktop-csp.cjs) keeps the HTTPS sources listed in the website’s `frame-src` directive. It excludes the local app origin. Without an HTTPS source, it sets `frame-src 'none'`. A route can restrict frames further. Keep untrusted inline documents in a sandbox without same-origin access.
+
+On Linux, WebKitGTK can report a navigation before it identifies the target frame. Desktop allows the navigation check for `data:`, `blob:` and `about:srcdoc` only when the [response guard](../src-tauri/src/window.rs) is ready. The guard blocks those destinations in the main frame. The content policy still applies to embedded pages.
+
 ## Native commands
 
 The [initialization scripts](../src-tauri/bridge-js) install the bridge only in the top document at the selected HTTP localhost port. The host registers commands in [lib.rs](../src-tauri/src/lib.rs). [The runtime capability](../src-tauri/capabilities-runtime/main-window.json) grants permissions to the main window for the exact origin, including its port.
@@ -19,6 +25,8 @@ The host checks origin. It cannot distinguish a same-origin frame from the top d
 A cross-origin frame on Windows can see WebView2 messaging objects. Native command permission still depends on the caller’s origin. Do not grant general filesystem or shell access to the page.
 
 ## Opening browser links
+
+The bridge counts the entire link against its 32 KiB limit before trimming surrounding whitespace. It accepts HTTP and HTTPS links with a host and no credentials.
 
 Desktop can open three external links in five seconds. The default browser and the named browsers share this limit. If you see a notice, wait five seconds and open the link again. Desktop does not queue it.
 

@@ -193,6 +193,15 @@ function buildProfile(appDir, parse, runtime, site, apiDir, uploadOrigins) {
   return { site, startup, routes, docsAliases, connect: connectionSources(runtime, uploadOrigins) };
 }
 
+// Only the bundled site's explicit HTTPS providers can serve framed pages.
+// The local HTTP origin also has native commands, so omit the site's 'self'.
+function frameSources(site) {
+  const directive = site.split(";").find((part) => /^\s*frame-src(?:\s|$)/i.test(part));
+  const allowed = (directive || "").trim().split(/\s+/).slice(1)
+    .filter((source) => /^https:\/\//i.test(source));
+  return allowed.length ? allowed.join(" ") : "'none'";
+}
+
 function forRequest(req, profile) {
   const nonce = "'nonce-" + randomBytes(18).toString("base64") + "'";
   // Next reads this request header when it generates dynamic framework scripts.
@@ -204,9 +213,9 @@ function forRequest(req, profile) {
     const sources = ["'self'", nonce, ...profile.startup, ...hashes];
     if (profile.site.includes("'wasm-unsafe-eval'")) sources.push("'wasm-unsafe-eval'");
     const policy = "script-src " + sources.join(" ") + "; script-src-attr 'none'; connect-src " +
-      profile.connect.join(" ") + ";";
+      profile.connect.join(" ") + "; frame-src " + frameSources(profile.site) + ";";
     if (value === profile.site || (Array.isArray(value) && value.length === 1 && value[0] === profile.site)) {
-      const rest = profile.site.split(";").filter((part) => !/^\s*(?:script-src|connect-src)\s/i.test(part));
+      const rest = profile.site.split(";").filter((part) => !/^\s*(?:script-src|connect-src|frame-src)(?:\s|$)/i.test(part));
       return policy + " " + rest.join(";");
     }
     // Keep stricter route policies (including sandbox) in force alongside ours.
