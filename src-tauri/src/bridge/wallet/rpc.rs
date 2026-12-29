@@ -25,7 +25,7 @@
 //
 // What it cannot do: stop a different transaction (it is already sent),
 // distrust the RPC, or notice a pending transaction being dropped or
-// replaced later (the website's receipt wait handles replacement). A
+// replaced later. The site must check receipts and handle block changes. A
 // smart-contract wallet that returns a Safe hash instead of a transaction
 // hash ends as "not visible".
 
@@ -304,8 +304,8 @@ pub struct TxCheck {
 /// The outcome of a hash check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-  /// Found and equal to the request: success.
-  Verified,
+  /// The node saw the requested transaction. It may still be pending.
+  Matched,
   /// Found, but not the requested transaction (or an older one).
   Mismatch,
   /// Every answer said "unknown" until the window closed.
@@ -386,12 +386,12 @@ pub fn compare(tx: &Value, check: &TxCheck, hash: &[u8; 32]) -> Verdict {
     // Pending. Without the start block an identical earlier transaction
     // that is still pending cannot be told apart: not success.
     None | Some(Value::Null) if check.start_block.is_none() => Verdict::RpcUnavailable,
-    None | Some(Value::Null) => Verdict::Verified,
+    None | Some(Value::Null) => Verdict::Matched,
     Some(block) => match (
       quantity(Some(block)).and_then(U256::to_u64),
       check.start_block,
     ) {
-      (Some(mined), Some(start)) if mined >= start => Verdict::Verified,
+      (Some(mined), Some(start)) if mined >= start => Verdict::Matched,
       (Some(_), Some(_)) | (None, _) => Verdict::Mismatch,
       (Some(_), None) => Verdict::RpcUnavailable,
     },
@@ -650,7 +650,7 @@ mod tests {
       Duration::from_millis(20),
       Duration::from_secs(3),
     );
-    assert_eq!(verifier.verify(&check(), &HASH, &quiet), Verdict::Verified);
+    assert_eq!(verifier.verify(&check(), &HASH, &quiet), Verdict::Matched);
     assert_eq!(polls.load(Ordering::SeqCst), 3);
     // eth_chainId once, then only the lookups.
     let calls = server.calls.lock().unwrap().clone();
@@ -658,16 +658,43 @@ mod tests {
   }
 
   #[test]
+  fn a_later_lookup_does_not_reuse_a_previous_match() {
+    let visible = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let show = visible.clone();
+    let server = serve(Arc::new(move |method: &str, _: &Value| match method {
+      "eth_chainId" => ok(json!("0xaa36a7")),
+      "eth_getTransactionByHash" if show.load(Ordering::SeqCst) => {
+        let mut mined = tx();
+        mined["blockNumber"] = json!("0x64");
+        ok(mined)
+      }
+      "eth_getTransactionByHash" => ok(Value::Null),
+      _ => (500, String::new()),
+    }));
+    let verifier = RpcVerifier::with_timing(
+      client_for(vec![server.url.clone()]),
+      Duration::from_millis(20),
+      Duration::from_secs(1),
+    );
+    assert_eq!(verifier.verify(&check(), &HASH, &quiet), Verdict::Matched);
+    visible.store(false, Ordering::SeqCst);
+    assert_eq!(
+      verifier.verify(&check(), &HASH, &quiet),
+      Verdict::NotVisible
+    );
+  }
+
+  #[test]
   fn every_field_must_equal_the_request() {
     let c = check();
-    assert_eq!(compare(&tx(), &c, &HASH), Verdict::Verified);
+    assert_eq!(compare(&tx(), &c, &HASH), Verdict::Matched);
     let mined = |n: &str| {
       let mut t = tx();
       t["blockNumber"] = json!(n);
       compare(&t, &c, &HASH)
     };
-    assert_eq!(mined("0x64"), Verdict::Verified);
-    assert_eq!(mined("0x65"), Verdict::Verified);
+    assert_eq!(mined("0x64"), Verdict::Matched);
+    assert_eq!(mined("0x65"), Verdict::Matched);
     assert_eq!(mined("0x63"), Verdict::Mismatch, "older than the request");
     let unknown_start = TxCheck {
       start_block: None,
@@ -684,7 +711,7 @@ mod tests {
     let mut t = tx();
     t["from"] = json!(FROM.to_uppercase().replacen("0X", "0x", 1));
     t["input"] = json!("0xFA2B068F01");
-    assert_eq!(compare(&t, &c, &HASH), Verdict::Verified);
+    assert_eq!(compare(&t, &c, &HASH), Verdict::Matched);
     for (key, value) in [
       ("hash", json!(format!("0x{}", "5b".repeat(32)))),
       ("from", json!("0x1111111111111111111111111111111111111111")),
@@ -714,7 +741,7 @@ mod tests {
     for legacy in ["0x0", "0x1"] {
       let mut t = tx();
       t["type"] = json!(legacy);
-      assert_eq!(compare(&t, &c, &HASH), Verdict::Verified, "{legacy}");
+      assert_eq!(compare(&t, &c, &HASH), Verdict::Matched, "{legacy}");
     }
   }
 

@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use super::api::{ApiClient, ApiError};
 use super::contract::{self as c, msg};
@@ -76,7 +77,7 @@ pub struct NativeAuth {
   secrets: Arc<dyn SecretStore>,
   profiles: ProfileStorage,
   /// Refresh tokens already read from the credential store, by account.
-  cache: Mutex<HashMap<String, String>>,
+  cache: Mutex<HashMap<String, Zeroizing<String>>>,
   /// One lock per refresh-token account: login, refresh, share, logout and
   /// removal of the same session run one at a time, so a late refresh cannot
   /// restore a token that a logout removed.
@@ -149,7 +150,7 @@ impl NativeAuth {
   }
 
   /// `getNativeRefreshTokenForRequest`.
-  fn read_token(&self, account: &str) -> AuthResult<String> {
+  fn read_token(&self, account: &str) -> AuthResult<Zeroizing<String>> {
     if !self.secrets.available() {
       return Err(msg::STORAGE_UNAVAILABLE.into());
     }
@@ -163,6 +164,7 @@ impl NativeAuth {
     }
     match self.secrets.get(account)? {
       Some(token) if !token.is_empty() => {
+        let token = Zeroizing::new(token);
         self
           .cache
           .lock()
@@ -186,21 +188,20 @@ impl NativeAuth {
     )?;
     let token = c::field(response, "native_refresh_token");
     let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.get(&account).map(String::as_str) == Some(token) {
+    if cache.get(&account).map(|cached| cached.as_str()) == Some(token) {
       return Ok(());
     }
     self.secrets.set(&account, token)?;
-    cache.insert(account, token.to_owned());
+    cache.insert(account, Zeroizing::new(token.to_owned()));
     Ok(())
   }
 
-  fn delete_token(&self, account: &str) -> AuthResult<()> {
+  fn evict_token(&self, account: &str) {
     self
       .cache
       .lock()
       .unwrap_or_else(|e| e.into_inner())
       .remove(account);
-    Ok(self.secrets.delete(account)?)
   }
 
   /// `hasSession` for profile retention. A credential-store read error keeps
@@ -387,14 +388,18 @@ impl NativeAuth {
     let account = self.account(&req.session.client_type, &req.session.client_address)?;
     let lock = self.lock_for(&account);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let token = self.read_token(&account)?;
+    // Evict on every logout attempt, including a store or network error.
+    // A retry can read the store until the service accepts logout.
+    let token = self.read_token(&account);
+    self.evict_token(&account);
+    let token = token?;
     self.api()?.post(
       "auth/session-logout",
       &c::logout_body(&req, &token),
       req.access_token.as_deref(),
       false,
     )?;
-    self.delete_token(&account)
+    Ok(self.secrets.delete(&account)?)
   }
 
   /// `removeRefreshToken(request)`.
@@ -403,7 +408,8 @@ impl NativeAuth {
     let account = self.account(&req.client_type, &req.client_address)?;
     let lock = self.lock_for(&account);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    self.delete_token(&account)
+    self.evict_token(&account);
+    Ok(self.secrets.delete(&account)?)
   }
 
   /// `restoreProfiles(current)`.

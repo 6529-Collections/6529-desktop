@@ -407,6 +407,42 @@ fn failed_logout_keeps_token_for_explicit_removal() {
 }
 
 #[test]
+fn failed_logout_drops_only_the_cached_copy() {
+  for unavailable in [false, true] {
+    let h = harness(if unavailable {
+      "logout-store"
+    } else {
+      "logout-api"
+    });
+    h.login();
+    if unavailable {
+      h.store.set_unavailable(true);
+    } else {
+      h.api.push_next(Canned {
+        status: 500,
+        body: json!({ "error": "offline" }),
+        headers: vec![],
+      });
+    }
+    assert!(h
+      .auth
+      .session_logout(&json!({ "client_address": ADDR, "all_sessions": false }))
+      .is_err());
+    h.store.set_unavailable(false);
+    assert!(h.stored("desktop").is_some());
+    // A separate client removes the session before this one retries.
+    h.store.delete(&h.account("desktop")).unwrap();
+    let calls = h.api.requests().len();
+    let err = h
+      .auth
+      .session_refresh(&json!({ "client_address": ADDR }))
+      .unwrap_err();
+    assert_eq!(err.message(), "Invalid session");
+    assert_eq!(h.api.requests().len(), calls);
+  }
+}
+
+#[test]
 fn connection_share_with_and_without_source_proof() {
   let h = harness("share");
   let session = h.login();

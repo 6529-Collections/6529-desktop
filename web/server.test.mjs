@@ -336,8 +336,9 @@ test("front: favicon first, then redirects and CSP on Next's response", () => {
 });
 
 const desktopCsp = require("./desktop-csp.cjs");
-const sitePolicy = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.example; " +
+const siteWithoutFrames = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.example; " +
   "connect-src 'self' https: wss: http://ipc.localhost ipc://localhost; img-src https:;";
+const sitePolicy = siteWithoutFrames + " frame-src 'self';";
 const samplePolicy = {
   site: sitePolicy,
   startup: [],
@@ -494,6 +495,38 @@ test("standalone CSP limits browser uploads to the configured storage paths", (t
     assert.throws(() => assembledPolicy(t, { ...origins, media }), /upload origin/);
   }
   assert.throws(() => assembledPolicy(t, { media: origins.media }), /upload origins/);
+});
+
+test("assembly requires an explicit frame policy instead of inheriting other sources", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "desktop-frame-policy-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const fallback of ["child-src https://media.example", "default-src https://images.example"]) {
+    const site = "script-src 'self'; " + fallback;
+    assert.throws(() => desktopCsp.buildProfile(root, null, {}, site), /frame-src/);
+    const policy = desktopCsp.forRequest({ url: "/", headers: {} }, { ...samplePolicy, site });
+    assert.match(policy(site, 200), /; frame-src 'none';/);
+  }
+});
+
+test("standalone frames use only HTTPS providers from the site policy", () => {
+  const site = siteWithoutFrames + " frame-src 'self' https://media.example https://*.art.example http://localhost:6529 blob: data:;";
+  const policy = desktopCsp.forRequest({ url: "/", headers: {} }, { ...samplePolicy, site });
+  for (const value of [site, [site], undefined]) {
+    const result = policy(value, 200);
+    const frames = result.split(";").map((part) => part.trim()).filter((part) => part.startsWith("frame-src"));
+    assert.deepEqual(frames, ["frame-src https://media.example https://*.art.example"]);
+  }
+  const narrower = "frame-src 'none'; sandbox";
+  assert.deepEqual(policy(narrower, 200), [narrower, policy(undefined, 200)]);
+});
+
+test("standalone frames stay disabled without an HTTPS provider", () => {
+  for (const extra of ["", " FRAME-SRC 'self';", " frame-src 'none';"]) {
+    const site = siteWithoutFrames + extra;
+    const policy = desktopCsp.forRequest({ url: "/", headers: {} }, { ...samplePolicy, site });
+    assert.match(policy(site, 404), /; frame-src 'none';/);
+    assert.match(policy(undefined, 500), /; frame-src 'none';/);
+  }
 });
 
 test("standalone CSP pairs a fresh nonce with Next and keeps stricter route directives", () => {
@@ -748,7 +781,11 @@ for (const layout of ["standalone", "fork", "fake"]) {
       });
       if (layout === "fake") assert.match(await res.text(), /6529 Desktop fake web/);
       else assert.equal(await res.text(), `${i + 1} /hello`);
-      if (layout === "standalone") assert.match(res.headers.get("content-security-policy"), /script-src 'self' 'nonce-/);
+      if (layout === "standalone") {
+        const policy = res.headers.get("content-security-policy");
+        assert.match(policy, /script-src 'self' 'nonce-/);
+        assert.match(policy, /; frame-src 'none';/);
+      }
     }
     child.stdin.end();
     assert.equal((await closed)[0], 0, log.text);
