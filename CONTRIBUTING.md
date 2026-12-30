@@ -4,6 +4,32 @@
 Changes to the website itself belong in the
 [frontend repository](https://github.com/6529-Collections/6529seize-frontend).
 
+## Contributing inference
+
+Start with [`docs/dev.md`](docs/dev.md).
+
+### Check a desktop interaction on several operating systems
+
+Use the sample site in the developer guide. Pick one interaction, such as opening a
+dialog from the keyboard, dismissing it and moving focus to the next control. Check it
+at two window sizes. Record the host revision, operating system, webview version and
+keys you pressed.
+
+Share the same steps with a contributor on another platform. Separate what the sample
+page did from what the host did. Report only the platforms you tried. Keep signing,
+packaging, real accounts and live updates out of this check.
+
+You can give an AI agent this starting prompt.
+
+> Check whether keyboard focus returns to the expected control when a dialog closes.
+> Identify the relevant source and one counterexample to try. Give me a plan, the
+> expected result and what remains unverified. Use only public material. Do not post,
+> push or take any live action.
+
+Check each suggestion yourself. Share one reproducible example with the revision you
+checked and what you ruled out. Combine duplicate findings before submitting a report.
+Use [SECURITY.md](SECURITY.md) for sensitive reports.
+
 ## Report a problem
 
 Search existing issues before opening one. Include your operating system, Desktop
