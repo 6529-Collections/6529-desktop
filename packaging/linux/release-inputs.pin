@@ -5,8 +5,8 @@
 # writes from a 6529-Collections/6529-client checkout (the repository's
 # .gitattributes make it the same on every machine). engine_commit must be
 # the commit in engine/ENGINE.pin.
-engine_commit=35ab4740b71c50ae6706a955ff38159bce9de408
-engine_src_sha256=d122c05ba6dcc1b3afb69ddfb537f961e1ee912004d98dd5b2d37ddbc7023977
+engine_commit=525c1729461b3aee5a4164d2f710ae71eb0bc1e0
+engine_src_sha256=5f17ba8222f3fa13d15012a686bccce08d8fa5872ead1c219d8629185d929a1e
 #
 # web_zip_sha256: SHA-256 of the web-<10 hex>.zip of the `Web bundle` run
 # the release is built from (the run's SHA256SUMS line). Empty: the release

@@ -1,5 +1,5 @@
 {
-  "desktop_version": null,
+  "desktop_version": "0.1.0-rc.16",
   "previous": {
     "desktop_version": "0.1.0-rc.15",
     "commit": "4d2198cd53d01354c675010de4610d49d34142b1",
@@ -7,11 +7,11 @@
   },
   "repository": "6529-Collections/6529-client",
   "repository_id": 1515555334,
-  "reviewed_main": "35ab4740b71c50ae6706a955ff38159bce9de408",
-  "commit": "35ab4740b71c50ae6706a955ff38159bce9de408",
-  "tree": "4da916fce866660f3ec4c39b7a0418a2acd1d053",
+  "reviewed_main": "525c1729461b3aee5a4164d2f710ae71eb0bc1e0",
+  "commit": "525c1729461b3aee5a4164d2f710ae71eb0bc1e0",
+  "tree": "82417b284c66fb55a35cb796ec223934008df023",
   "version": "0.1.0",
-  "archive_sha256": "d122c05ba6dcc1b3afb69ddfb537f961e1ee912004d98dd5b2d37ddbc7023977",
+  "archive_sha256": "5f17ba8222f3fa13d15012a686bccce08d8fa5872ead1c219d8629185d929a1e",
   "decision": "update",
-  "reason": "Build both programs from public Client source on all platforms. This revision keeps the Desktop loopback API and updates the bundled SQLite library."
+  "reason": "Keep the Desktop loopback API and update the signer. On Linux the signer checks for a locked key before creating a wallet. Client checks the account before retrying a queued HTTP post."
 }
