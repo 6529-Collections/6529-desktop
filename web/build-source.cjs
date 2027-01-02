@@ -6,6 +6,8 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 
+const { isStartupProfile } = require("./desktop-csp.cjs");
+
 const sourceFile = ".next/desktop-source.json";
 const read = (root, name) => fs.readFileSync(path.join(root, name), "utf8").trim();
 const sha = (data) => createHash("sha256").update(data).digest("hex");
@@ -98,7 +100,7 @@ function checkDesktopPolicy(root) {
     }
   }
   const profile = JSON.parse(bundled("desktop-csp.json"));
-  if (!Array.isArray(profile.startup) || profile.startup.length !== 7 || !profile.routes?.["/about"]?.length ||
+  if (!isStartupProfile(profile.startup) || !profile.routes?.["/about"]?.length ||
       !Array.isArray(profile.connect) || !profile.site) {
     throw new Error("Missing Desktop script policy");
   }

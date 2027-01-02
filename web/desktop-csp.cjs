@@ -6,18 +6,30 @@ const path = require("node:path");
 
 const hash = (text) => "'sha256-" + createHash("sha256").update(text).digest("base64") + "'";
 
-// The seven startup scripts in the pinned website's app/layout.tsx run before
-// hydration. Read them once from the trusted, prerendered About page.
+// Match app/layout.tsx in the pinned website. The member script comes from
+// components/layout/memberStartup.ts and runs between the sidebar and reload scripts.
+const startupIds = [
+  "", "", "", "native-startup-bootstrap", "small-web-startup-bootstrap",
+  "sidebar-startup-bootstrap", "member-startup-bootstrap", "",
+];
+const memberHash = "'sha256-8xy7VEvRHcVJpgA9I6+tD0o2pAXAnYfY/jy/+/5VpDc='";
+
+function isStartupProfile(hashes) {
+  return Array.isArray(hashes) && hashes.length === startupIds.length && hashes[6] === memberHash;
+}
+
+// Read the scripts once from the trusted, prerendered About page.
 function startupScripts(head) {
-  const ids = ["", "", "", "native-startup-bootstrap", "small-web-startup-bootstrap", "sidebar-startup-bootstrap", ""];
-  if (head.length !== ids.length || head.some(({ id }, i) => id !== ids[i]) ||
+  if (head.length !== startupIds.length || head.some(({ id }, i) => id !== startupIds[i]) ||
       head[0].text !== "window.__6529LegacyBrowser=true;" ||
       head[1].text !== "void class{static{window.__6529LegacyBrowser=false}};" ||
       !head[2].text.startsWith("(function(){try{if(window.__6529LegacyBrowser!==true)return;") ||
-      !head[6].text.includes('"6529:version-reload"')) {
+      !head[7].text.includes('"6529:version-reload"')) {
     throw new Error("Review the Desktop startup scripts after the website layout change");
   }
-  return head.map(({ text }) => hash(text));
+  const hashes = head.map(({ text }) => hash(text));
+  if (!isStartupProfile(hashes)) throw new Error("Review the website member startup script");
+  return hashes;
 }
 
 // Only allow Next's static bootstrap and serialized data pushes. Other
@@ -229,4 +241,4 @@ function forRequest(req, profile) {
   };
 }
 
-module.exports = { buildProfile, forRequest };
+module.exports = { buildProfile, forRequest, isStartupProfile };

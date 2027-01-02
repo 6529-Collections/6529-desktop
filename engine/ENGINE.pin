@@ -1,4 +1,4 @@
 # Review the Client commit and version together for every Desktop release.
 # Record the decision in CLIENT-REVIEW.json even when both stay the same.
-commit=35ab4740b71c50ae6706a955ff38159bce9de408
+commit=525c1729461b3aee5a4164d2f710ae71eb0bc1e0
 version=0.1.0

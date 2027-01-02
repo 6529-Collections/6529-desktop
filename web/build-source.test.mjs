@@ -94,9 +94,18 @@ test("packaging needs the current Desktop server, policy module and assembled pr
   assert.throws(() => source.checkDesktopPolicy(root), /desktop-csp.json/);
   fs.writeFileSync(file, "{}");
   assert.throws(() => source.checkDesktopPolicy(root), /script policy/);
-  fs.writeFileSync(file, JSON.stringify({
-    startup: Array(7).fill("hash"), routes: { "/about": ["data"] }, connect: ["'self'"], site: "script-src 'self'",
+  const startup = Array(8).fill("hash");
+  const write = () => fs.writeFileSync(file, JSON.stringify({
+    startup, routes: { "/about": ["data"] }, connect: ["'self'"], site: "script-src 'self'",
   }));
+  write();
+  assert.throws(() => source.checkDesktopPolicy(root), /script policy/);
+  startup[6] = "'sha256-8xy7VEvRHcVJpgA9I6+tD0o2pAXAnYfY/jy/+/5VpDc='";
+  startup.pop();
+  write();
+  assert.throws(() => source.checkDesktopPolicy(root), /script policy/);
+  startup.push("hash");
+  write();
   source.checkDesktopPolicy(root);
   fs.writeFileSync(path.join(root, "server.js"), "previous server");
   assert.throws(() => source.checkDesktopPolicy(root), /Reassemble/);
