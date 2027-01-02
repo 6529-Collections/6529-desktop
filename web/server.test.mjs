@@ -346,7 +346,24 @@ const samplePolicy = {
   connect: ["'self'", ...server.TAURI_IPC_SOURCES],
 };
 
-function assembledPolicy(t, uploadOrigins) {
+// The website renders this inline script before hydration. Treat it only as text.
+const memberScript = `(() => {
+  try {
+    if (globalThis.location.pathname !== "/") return;
+    const read = key => globalThis.localStorage.getItem(key);
+    const accounts = JSON.parse(read("6529-wallet-accounts") ?? "null");
+    const hasAccount = Array.isArray(accounts)
+      ? accounts.length > 0
+      : Boolean(read("6529-wallet-address") && read("6529-wallet-refresh-token"));
+    if (hasAccount) {
+      document.documentElement.setAttribute("data-member-startup", "true");
+    }
+  } catch {
+    // Unavailable or invalid storage means there is no session to restore.
+  }
+})();`;
+
+function assembledPolicy(t, uploadOrigins, alterHeader) {
   const root = mkdtempSync(path.join(tmpdir(), "desktop-policy-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ["about", "index", "_not-found"]) writeFileSync(path.join(root, name + ".html"), name);
@@ -360,8 +377,10 @@ function assembledPolicy(t, uploadOrigins) {
     script("native()", "native-startup-bootstrap"),
     script("small()", "small-web-startup-bootstrap"),
     script("sidebar()", "sidebar-startup-bootstrap"),
+    script(memberScript, "member-startup-bootstrap"),
     script('startup("6529:version-reload")'),
   ];
+  alterHeader?.(header, script);
   const runtimeScript = script('(globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push(' +
     '{"otherChunks":["static/chunks/runtime.js"],"runtimeModuleIds":[1]});', "_R_");
   const parse = (name) => ({ childNodes: [
@@ -443,9 +462,26 @@ test("standalone Wave pages allow the peer view and relay at their exact paths",
   assert.ok(expected.every((source) => connectSrc(policies[1]).includes(source)));
 });
 
-test("standalone CSP uses seven startup hashes and each page's own static data", (t) => {
+test("standalone CSP refuses missing, extra, reordered or changed startup scripts", (t) => {
+  const build = (alter) => assembledPolicy(t, undefined, alter);
+  assert.throws(() => build((head) => head.splice(6, 1)), /Desktop startup scripts/);
+  assert.throws(() => build((head) => head.push(head[6])), /Desktop startup scripts/);
+  assert.throws(() => build((head) => head.splice(5, 2, head[6], head[5])), /Desktop startup scripts/);
+  assert.throws(() => build((head, script) => {
+    head[6] = script(memberScript, "another-bootstrap");
+  }), /Desktop startup scripts/);
+  assert.throws(() => build((head, script) => {
+    head[6] = script(memberScript + " ", "member-startup-bootstrap");
+  }), /member startup script/);
+  assert.throws(() => build((head, script) => {
+    head[7] = script("other()");
+  }), /Desktop startup scripts/);
+});
+
+test("standalone CSP uses eight startup hashes and each page's own static data", (t) => {
   const profile = assembledPolicy(t);
-  assert.equal(profile.startup.length, 7);
+  assert.equal(profile.startup.length, 8);
+  assert.equal(profile.startup[6], "'sha256-8xy7VEvRHcVJpgA9I6+tD0o2pAXAnYfY/jy/+/5VpDc='");
   assert.equal(profile.routes["/about"].length, 4);
   const article = createHash("sha256").update("article()").digest("base64");
   assert.ok(!profile.routes["/about"].includes("'sha256-" + article + "'"));
