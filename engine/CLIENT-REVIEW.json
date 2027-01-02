@@ -1,8 +1,8 @@
 {
-  "desktop_version": "0.1.0-rc.16",
+  "desktop_version": "0.1.0-rc.17",
   "previous": {
-    "desktop_version": "0.1.0-rc.15",
-    "commit": "4d2198cd53d01354c675010de4610d49d34142b1",
+    "desktop_version": "0.1.0-rc.16",
+    "commit": "525c1729461b3aee5a4164d2f710ae71eb0bc1e0",
     "version": "0.1.0"
   },
   "repository": "6529-Collections/6529-client",
@@ -12,6 +12,6 @@
   "tree": "82417b284c66fb55a35cb796ec223934008df023",
   "version": "0.1.0",
   "archive_sha256": "5f17ba8222f3fa13d15012a686bccce08d8fa5872ead1c219d8629185d929a1e",
-  "decision": "update",
-  "reason": "Keep the Desktop loopback API and update the signer. On Linux the signer checks for a locked key before creating a wallet. Client checks the account before retrying a queued HTTP post."
+  "decision": "retain",
+  "reason": "Client main still points to the commit in Desktop 0.1.0-rc.16. The local service, signer and storage format have not changed."
 }
